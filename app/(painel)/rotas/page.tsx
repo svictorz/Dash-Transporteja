@@ -426,8 +426,8 @@ export default function RotasPage() {
       freightType: route.freight_type || '',
       driverName: route.driver_name || route.driver?.name || '',
       driverPhone: route.driver_phone || route.driver?.phone || '',
-      driverPaymentStatus: route.driver_payment_status || '',
-      driverPaymentType: route.driver_payment_type || '',
+      driverPaymentStatus: route.driver_payment_type || route.driver_payment_status || '',
+      driverPaymentType: route.driver_payment_type || route.driver_payment_status || '',
       nfValue: route.nf_value != null ? String(route.nf_value).replace('.', ',') : '',
       observation: route.observation || '',
       estimatedDelivery: route.estimated_delivery,
@@ -802,7 +802,7 @@ export default function RotasPage() {
       freight_type: (formData.freightType || null) as 'Dedicado' | 'Fracionado' | null,
       driver_name: formData.driverName.trim() || null,
       driver_phone: formData.driverPhone.trim() || null,
-      driver_payment_status: formData.driverPaymentStatus.trim() || null,
+      driver_payment_status: formData.driverPaymentType.trim() || null,
       driver_payment_type: formData.driverPaymentType.trim() || null,
       nf_value: parseCurrencyInput(formData.nfValue),
       cte_value: parseCurrencyInput(formData.cteValue),
@@ -960,7 +960,7 @@ export default function RotasPage() {
         freight_type: (formData.freightType || null) as 'Dedicado' | 'Fracionado' | null,
         driver_name: formData.driverName.trim() || null,
         driver_phone: formData.driverPhone.trim() || null,
-        driver_payment_status: formData.driverPaymentStatus.trim() || null,
+        driver_payment_status: formData.driverPaymentType.trim() || null,
         driver_payment_type: formData.driverPaymentType.trim() || null,
         nf_value: parseCurrencyInput(formData.nfValue),
         cte_value: parseCurrencyInput(formData.cteValue),
@@ -1714,8 +1714,7 @@ export default function RotasPage() {
                   {[
                     ['Nome do motorista', selectedRoute.driver_name || selectedRoute.driver?.name || '—'],
                     ['Celular do motorista', selectedRoute.driver_phone || selectedRoute.driver?.phone || '—'],
-                    ['Status motorista', selectedRoute.driver_payment_type || '—'],
-                    ['Pagamento ao motorista', selectedRoute.driver_payment_status || '—'],
+                    ['Status motorista', selectedRoute.driver_payment_type || selectedRoute.driver_payment_status || '—'],
                   ].map(([field, value]) => (
                     <div key={field} className="rounded-xl border border-gray-200 bg-gray-50 p-4 dark:border-slate-700 dark:bg-slate-800/60">
                       <p className="mb-1 text-xs text-gray-500">{field}</p>

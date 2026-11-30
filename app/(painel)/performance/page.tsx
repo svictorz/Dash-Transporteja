@@ -112,6 +112,14 @@ function paymentStatusFilterValue(status?: string | null): Exclude<PaymentStatus
   }
 }
 
+// O seletor visível em Rotas gravava em driver_payment_type. Registros antigos
+// podem ter driver_payment_status desatualizado; o valor exibido prevalece.
+function driverPaymentStatus(route: Route): string {
+  const visible = route.driver_payment_type?.trim()
+  if (visible && (PAYMENT_STATUS_FILTER_OPTIONS as readonly string[]).includes(visible)) return visible
+  return route.driver_payment_status?.trim() || visible || ''
+}
+
 const PERF_ROUTE_STATUS_OPTIONS: RouteStatus[] = [
   'pending',
   'pickedUp',
@@ -601,8 +609,8 @@ export default function PerformancePage() {
     setEditingDriverFields({
       driverName: selectedPerfRoute.driver_name ?? '',
       driverPhone: selectedPerfRoute.driver_phone ?? '',
-      driverPaymentStatus: selectedPerfRoute.driver_payment_status ?? '',
-      driverPaymentType: selectedPerfRoute.driver_payment_type ?? '',
+      driverPaymentStatus: driverPaymentStatus(selectedPerfRoute),
+      driverPaymentType: driverPaymentStatus(selectedPerfRoute),
       vehicle: selectedPerfRoute.vehicle ?? '',
       plate: selectedPerfRoute.plate ?? '',
     })
@@ -798,7 +806,7 @@ export default function PerformancePage() {
         clientPaymentStatusFilter === 'all' || paymentStatusFilterValue(r.payment_status) === clientPaymentStatusFilter
       const matchesFreightStatus = freightStatusFilter === 'all' || r.status === freightStatusFilter
       const matchesDriverPayment =
-        driverPaymentStatusFilter === 'all' || paymentStatusFilterValue(r.driver_payment_status) === driverPaymentStatusFilter
+        driverPaymentStatusFilter === 'all' || paymentStatusFilterValue(driverPaymentStatus(r)) === driverPaymentStatusFilter
 
       return matchesClientPayment && matchesFreightStatus && matchesDriverPayment
     })
@@ -811,7 +819,7 @@ export default function PerformancePage() {
     return (selectedComercial === 'all' || owner === selectedComercial)
       && (clientPaymentStatusFilter === 'all' || paymentStatusFilterValue(route.payment_status) === clientPaymentStatusFilter)
       && (freightStatusFilter === 'all' || route.status === freightStatusFilter)
-      && (driverPaymentStatusFilter === 'all' || paymentStatusFilterValue(route.driver_payment_status) === driverPaymentStatusFilter)
+      && (driverPaymentStatusFilter === 'all' || paymentStatusFilterValue(driverPaymentStatus(route)) === driverPaymentStatusFilter)
   }), [rows, selectedComercial, clientPaymentStatusFilter, freightStatusFilter, driverPaymentStatusFilter])
 
   const byUser = useMemo(() => {
@@ -1154,7 +1162,7 @@ export default function PerformancePage() {
       const updatePayload = {
         driver_name: editingDriverFields.driverName.trim() || null,
         driver_phone: editingDriverFields.driverPhone.trim() || null,
-        driver_payment_status: editingDriverFields.driverPaymentStatus.trim() || null,
+        driver_payment_status: editingDriverFields.driverPaymentType.trim() || null,
         driver_payment_type: editingDriverFields.driverPaymentType.trim() || null,
         vehicle: editingDriverFields.vehicle.trim() || null,
         plate: editingDriverFields.plate.trim() || null,
