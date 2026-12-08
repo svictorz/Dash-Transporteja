@@ -68,6 +68,24 @@ const PERIOD_OPTIONS: { value: PeriodKey; label: string; short: string }[] = [
 
 const PERIOD_STORAGE_KEY = 'rotas:period'
 
+function routeDateToIso(value: string): string | null {
+  const trimmed = value.trim()
+  if (!trimmed) return ''
+  const match = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(trimmed)
+    ?? /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed)
+  if (!match) return null
+  const iso = trimmed.includes('/')
+    ? `${match[3]}-${match[2]}-${match[1]}`
+    : trimmed
+  const [year, month, day] = iso.split('-').map(Number)
+  const date = new Date(year, month - 1, day)
+  return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day ? iso : null
+}
+
+function routeDateDisplay(value: string): string {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) ? formatDateDdMmYyyy(value) : value
+}
+
 function periodRange(period: PeriodKey, now = new Date(), customStart?: string, customEnd?: string): { start: Date | null; end: Date | null } {
   const end = new Date(now)
   end.setHours(23, 59, 59, 999)
@@ -113,6 +131,8 @@ const PAYMENT_TYPE_OPTIONS = ['Pix', 'Link de Pagamento', 'Boleto'] as const
 const DRIVER_PAYMENT_TYPE_OPTIONS = ['Pendente', '50%', '70%', '100%'] as const
 
 export default function RotasPage() {
+  const pickupDatePicker = useRef<HTMLInputElement>(null)
+  const deliveryDatePicker = useRef<HTMLInputElement>(null)
   const { session } = useAuthState()
   const { user: currentUser } = useCurrentUser()
   const router = useRouter()
@@ -706,6 +726,13 @@ export default function RotasPage() {
   const handleCreateRoute = async (e: React.FormEvent) => {
     e.preventDefault()
 
+    const pickupDate = routeDateToIso(formData.pickupDate)
+    const estimatedDelivery = routeDateToIso(formData.estimatedDelivery)
+    if (pickupDate === null || estimatedDelivery === null) {
+      alert('Informe as datas no formato dia/mês/ano (DD/MM/AAAA).')
+      return
+    }
+
     const companyCnpj = formData.companyCnpj.replace(/\D/g, '')
     if (!validateCNPJ(companyCnpj).valid) {
       alert('Informe um CNPJ válido para a empresa.')
@@ -809,8 +836,8 @@ export default function RotasPage() {
       vale_pedagio: parseCurrencyInput(formData.valePedagio),
       vale_pedagio_incluso: canChangeTollInclusion ? formData.valePedagioIncluso === 'true' : true,
       observation: formData.observation.trim() || null,
-        estimated_delivery: formData.estimatedDelivery.trim(),
-        pickup_date: formData.pickupDate.trim(),
+        estimated_delivery: estimatedDelivery,
+        pickup_date: pickupDate,
         status: 'pending',
         company_name: companyResolved.company_name,
         company_cnpj: formatCNPJDisplay(companyCnpj),
@@ -838,6 +865,13 @@ export default function RotasPage() {
 
   const handleUpdateRoute = async (e: React.FormEvent) => {
     e.preventDefault()
+
+    const pickupDate = routeDateToIso(formData.pickupDate)
+    const estimatedDelivery = routeDateToIso(formData.estimatedDelivery)
+    if (pickupDate === null || estimatedDelivery === null) {
+      alert('Informe as datas no formato dia/mês/ano (DD/MM/AAAA).')
+      return
+    }
 
     const companyCnpj = formData.companyCnpj.replace(/\D/g, '')
     if ((companyCnpj || editingRoute?.company_cnpj) && !validateCNPJ(companyCnpj).valid) {
@@ -969,8 +1003,8 @@ export default function RotasPage() {
           ? { vale_pedagio_incluso: formData.valePedagioIncluso === 'true' }
           : {}),
         observation: formData.observation.trim() || null,
-        estimated_delivery: formData.estimatedDelivery.trim(),
-        pickup_date: formData.pickupDate.trim(),
+        estimated_delivery: estimatedDelivery,
+        pickup_date: pickupDate,
         status: editingRoute.status,
         company_name: companyResolved?.company_name || companyInput.trim(),
         ...(companyCnpj ? { company_cnpj: formatCNPJDisplay(companyCnpj) } : {}),
@@ -1148,11 +1182,19 @@ export default function RotasPage() {
     <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
       <label className="block text-sm font-semibold text-gray-900">
         <span className="mb-2 block">Data de coleta <span className="font-normal text-gray-500">(opcional)</span></span>
-        <input type="date" value={formData.pickupDate} onChange={(event) => setFormData({ ...formData, pickupDate: event.target.value })} className="w-full rounded-lg border border-gray-300 bg-gray-50 px-4 py-3 focus:outline-none focus:ring-2 focus:ring-slate-800" />
+        <span className="relative flex items-center">
+          <input type="text" inputMode="numeric" maxLength={10} placeholder="DD/MM/AAAA" value={routeDateDisplay(formData.pickupDate)} onChange={(event) => setFormData({ ...formData, pickupDate: event.target.value })} className="w-full rounded-lg border border-gray-300 bg-gray-50 px-4 py-3 pr-12 focus:outline-none focus:ring-2 focus:ring-slate-800" />
+          <input ref={pickupDatePicker} type="date" lang="pt-BR" tabIndex={-1} value={routeDateToIso(formData.pickupDate) || ''} onChange={(event) => setFormData({ ...formData, pickupDate: event.target.value })} className="pointer-events-none absolute right-3 h-1 w-1 opacity-0" aria-hidden="true" />
+          <button type="button" aria-label="Abrir calendário da coleta" onClick={() => pickupDatePicker.current?.showPicker?.()} className="absolute right-3 text-slate-500 hover:text-slate-800"><Calendar size={18} /></button>
+        </span>
       </label>
       <label className="block text-sm font-semibold text-gray-900">
         <span className="mb-2 block">Previsão de entrega <span className="font-normal text-gray-500">(opcional)</span></span>
-        <input type="date" value={formData.estimatedDelivery} onChange={(event) => setFormData({ ...formData, estimatedDelivery: event.target.value })} className="w-full rounded-lg border border-gray-300 bg-gray-50 px-4 py-3 focus:outline-none focus:ring-2 focus:ring-slate-800" />
+        <span className="relative flex items-center">
+          <input type="text" inputMode="numeric" maxLength={10} placeholder="DD/MM/AAAA" value={routeDateDisplay(formData.estimatedDelivery)} onChange={(event) => setFormData({ ...formData, estimatedDelivery: event.target.value })} className="w-full rounded-lg border border-gray-300 bg-gray-50 px-4 py-3 pr-12 focus:outline-none focus:ring-2 focus:ring-slate-800" />
+          <input ref={deliveryDatePicker} type="date" lang="pt-BR" tabIndex={-1} value={routeDateToIso(formData.estimatedDelivery) || ''} onChange={(event) => setFormData({ ...formData, estimatedDelivery: event.target.value })} className="pointer-events-none absolute right-3 h-1 w-1 opacity-0" aria-hidden="true" />
+          <button type="button" aria-label="Abrir calendário da entrega" onClick={() => deliveryDatePicker.current?.showPicker?.()} className="absolute right-3 text-slate-500 hover:text-slate-800"><Calendar size={18} /></button>
+        </span>
       </label>
     </div>
   )
