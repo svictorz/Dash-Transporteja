@@ -88,8 +88,9 @@ export default function CotacaoAnalysisView({
   const whatsappLink = cotacaoWhatsAppLink(draft.telefone, clientMessage)
   const anttRows = anttReferenceRows(vehicles, routeKm, draft.pesoKg, draft.cubagemM3)
   const analysisVehicles = Array.isArray(analysis?.snapshot?.rules?.vehicles) ? analysis.snapshot.rules.vehicles as Vehicle[] : []
-  const analyzedWeight = Number(analysis?.snapshot?.draft?.pesoKg)
-  const analyzedVolume = Number(analysis?.snapshot?.draft?.cubagemM3)
+  const analyzedWeight = Number(analysis?.snapshot?.draft?.pesoKg) || 0
+  const analyzedVolume = Number(analysis?.snapshot?.draft?.cubagemM3) || 0
+  const occupancyVehicles = analysisVehicles.length ? analysisVehicles : vehicles
   const compatibleVehicles = analysisVehicles.filter(vehicle => Number(vehicle.payloadKg) >= analyzedWeight && Number(vehicle.volumeM3) >= analyzedVolume && Number(vehicle.pricePerKm) > 0)
   const analyzedVehicle = analysis?.snapshot?.rules?.selected_vehicle
   const prepareProposal = (kind: 'fracionado' | 'dedicado') => {
@@ -192,6 +193,28 @@ export default function CotacaoAnalysisView({
         </div>
       </div>
       {analysisError && <p role="alert" className="mt-2 text-center text-sm text-amber-700 dark:text-amber-300">{analysisError}</p>}
+      {analysis && <section aria-label="Ocupação de frota" className="mt-5 border-t border-[#e5ebf2] pt-4 dark:border-slate-700">
+        <h3 className="mb-3 text-xs font-bold uppercase text-[#294669] dark:text-blue-200">Ocupação de frota</h3>
+        <div className="space-y-2">
+          {occupancyVehicles.map(vehicle => {
+            const weightRatio = vehicle.payloadKg > 0 ? analyzedWeight / vehicle.payloadKg : 0
+            const volumeRatio = Number(vehicle.volumeM3) > 0 ? analyzedVolume / Number(vehicle.volumeM3) : 0
+            const occupancy = Math.max(weightRatio, volumeRatio)
+            const capacityKnown = vehicle.payloadKg > 0 && Number(vehicle.volumeM3) > 0
+            const exceedsCapacity = capacityKnown && occupancy > 1
+            return <div key={vehicle.name} className="rounded-lg border border-slate-200 px-2.5 py-2 text-[11px] dark:border-slate-700">
+              <div className="flex items-start justify-between gap-2">
+                <strong className="text-slate-800 dark:text-slate-100">{vehicle.name} · {vehicle.axles} eixos</strong>
+                <span className={exceedsCapacity ? 'text-rose-600 dark:text-rose-300' : capacityKnown ? 'text-emerald-700 dark:text-emerald-300' : 'text-slate-500'}>{!capacityKnown ? 'Capacidade a confirmar' : exceedsCapacity ? 'Excede capacidade' : 'Viável'}</span>
+              </div>
+              <p className="mt-1 text-slate-600 dark:text-slate-300">{analyzedWeight.toLocaleString('pt-BR')} / {vehicle.payloadKg.toLocaleString('pt-BR')} kg · {analyzedVolume.toLocaleString('pt-BR')} / {Number(vehicle.volumeM3).toLocaleString('pt-BR')} m³ · {capacityKnown ? `${(occupancy * 100).toLocaleString('pt-BR', { maximumFractionDigits: 1 })}%` : '—'}</p>
+              <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700" role="progressbar" aria-label={`Ocupação de ${vehicle.name}`} aria-valuenow={Math.min(100, Math.round(occupancy * 100))} aria-valuemin={0} aria-valuemax={100} aria-valuetext={`${Math.round(occupancy * 100)}%`}>
+                <div className={`h-full rounded-full ${exceedsCapacity ? 'bg-rose-500' : 'bg-emerald-500'}`} style={{ width: `${Math.min(100, Math.max(0, occupancy * 100))}%` }} />
+              </div>
+            </div>
+          })}
+        </div>
+      </section>}
     </section>
 
     <section className="min-h-[600px] overflow-hidden rounded-2xl border border-gray-200 bg-white dark:border-slate-700 dark:bg-slate-900">
