@@ -2,6 +2,48 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Rolagem discreta, limitada ao quadro operacional e à página que o contém. */
+.operational-scroll,
+main:has(.operational-board) {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+.operational-scroll:hover,
+.operational-scroll:focus-within,
+main:has(.operational-board):hover {
+  scrollbar-color: rgb(148 163 184 / 35%) transparent;
+}
+.operational-scroll::-webkit-scrollbar,
+main:has(.operational-board)::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+.operational-scroll::-webkit-scrollbar-track,
+main:has(.operational-board)::-webkit-scrollbar-track {
+  background: transparent;
+}
+.operational-scroll::-webkit-scrollbar-thumb,
+main:has(.operational-board)::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 999px;
+}
+.operational-scroll:hover::-webkit-scrollbar-thumb,
+.operational-scroll:focus-within::-webkit-scrollbar-thumb,
+main:has(.operational-board):hover::-webkit-scrollbar-thumb {
+  background: rgb(148 163 184 / 35%);
+}
+.operational-scroll::-webkit-scrollbar-button,
+main:has(.operational-board)::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+@media (forced-colors: active) {
+  .operational-scroll, main:has(.operational-board) {
+    scrollbar-color: auto;
+  }
+}
+
 /* Let the browser choose the swipe axis, including vertical page scrolling
    when a gesture starts on a wide table. Keep pinch zoom and native inertia. */
 @media (any-pointer: coarse) {

@@ -8,6 +8,7 @@ import { defaultCotacaoTemplates, defaultCotacaoTitles, hydrateCotacaoTemplates,
 import { parseCotacaoTaxPercent } from '@/lib/utils/cotacao-tax'
 import type { CotacaoDraft } from '@/lib/types/cotacao-erp'
 import CotacaoAnalysisView from '@/components/cotacao/CotacaoAnalysisView'
+import CotacaoTextBuilder from '@/components/cotacao/CotacaoTextBuilder'
 import CotacaoProposalDocument from '@/components/cotacao/CotacaoProposalDocument'
 import { buildCotacaoProposal, type ProposalKind } from '@/lib/utils/cotacao-proposal'
 import { searchCNPJ, type CNPJFormData } from '@/lib/services/cnpj'
@@ -18,7 +19,8 @@ import { similarFreightsQuery, type SimilarFreight } from '@/lib/utils/cotacao-s
 import './cotacao-print.css'
 import './cotacao-map.css'
 
-type Vehicle = { name: string; payloadKg: number; volumeM3: number; axles: number; pricePerKm?: number; anttCcd?: number; anttFixed?: number }
+type QuoteRow = { id: string; owner_id: string; draft: CotacaoDraft; distance_km: number | null; distance_source: string | null; created_at: string }
+type Vehicle = { name: string; payloadKg: number; volumeM3: number; axles: number; pricePerKm?: number; linearCapacityM?: number; anttCcd?: number; anttFixed?: number }
 type RuleSet = { vehicles?: Vehicle[]; anttSourceUrl?: string; anttEffectiveFrom?: string; selected_vehicle?: string; fractional_rule_id?: string; fractional_vehicle?: string } & { [key: string]: number | string | Vehicle[] | undefined }
 type Analysis = { id: string; result: { fracionado: Scenario; dedicado: Scenario }; snapshot: { draft: CotacaoDraft; distance_km: number; distance_source?: string; rules: RuleSet }; created_at: string }
 type Scenario = { floor: number | null; taxes: number | null; insurance: number | null; pgr: number; tolls: number; collection: number; total: number | null; minimum?: number | null; occupancy_pct?: number | null; status?: string }
@@ -28,11 +30,12 @@ const input = 'w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text
 const card = 'rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-700 dark:bg-slate-900'
 // Valores iniciais reproduzidos da tabela enviada pelo usuário; não são preços comerciais aprovados.
 const fleetRatePerKm = [4.0738, 4.0738, 4.0738, 4.0738, 8.5, 8.2727, 6.8284, 7.5347, 8.2727, 9.4114]
-const initialFleet = (): Vehicle[] => ANTT_REFERENCE_FLEET.map((vehicle, index) => ({ ...vehicle, payloadKg: vehicle.payloadKg ?? 0, volumeM3: vehicle.volumeM3 ?? 0, pricePerKm: fleetRatePerKm[index] }))
+const initialFleet = (): Vehicle[] => ANTT_REFERENCE_FLEET.map((vehicle, index) => ({ ...vehicle, payloadKg: vehicle.payloadKg ?? 0, volumeM3: vehicle.volumeM3 ?? 0, pricePerKm: fleetRatePerKm[index], ...(vehicle.name === 'Truck' ? { linearCapacityM: 8 } : {}) }))
 
 export default function CotacaoPage() {
   const { user } = useCurrentUser()
   const isAdmin = user?.role === 'admin'
+  const [tab, setTab] = useState<'analisar' | 'texto'>('analisar')
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsTab, setSettingsTab] = useState<'tributos' | 'precos' | 'mensagens'>('tributos')
   const settingsDialogRef = useRef<HTMLElement>(null)
@@ -121,8 +124,8 @@ export default function CotacaoPage() {
     void supabase.from('erp_fleet_settings').select('vehicles').eq('id', 1).maybeSingle().then(({ data }) => {
       if (!active || !Array.isArray(data?.vehicles)) return
       const saved = new Map((data.vehicles as Vehicle[]).map(vehicle => [vehicle.name, vehicle]))
-      const merged = initialFleet().map(vehicle => ({ ...vehicle, ...saved.get(vehicle.name), name: vehicle.name, pricePerKm: saved.get(vehicle.name)?.pricePerKm ?? vehicle.pricePerKm }))
-      setFleetVehicles(merged)
+      const merged = initialFleet().map(vehicle => ({ ...vehicle, ...saved.get(vehicle.name), name: vehicle.name, pricePerKm: saved.get(vehicle.name)?.pricePerKm ?? vehicle.pricePerKm, linearCapacityM: saved.get(vehicle.name)?.linearCapacityM ?? vehicle.linearCapacityM }))
+      setFleetVehicles(merged.map(vehicle => ({ ...vehicle, linearCapacityM: saved.get(vehicle.name)?.linearCapacityM })))
       setVehiclesDraft(merged)
       setFleetSettingsReady(true)
     })
@@ -223,6 +226,9 @@ export default function CotacaoPage() {
   }
 
   const analyze = async () => {
+    if (draft.linearMeters != null && (!Number.isFinite(draft.linearMeters) || draft.linearMeters < 0)) {
+      setAnalysisError('Informe um comprimento válido para a maior peça, igual ou maior que zero.'); return
+    }
     if (draft.cubagemM3 == null || !Number.isFinite(Number(draft.cubagemM3)) || Number(draft.cubagemM3) <= 0) {
       setAnalysisError('')
       document.getElementById('cotacao-cubagem')?.focus()
@@ -236,6 +242,11 @@ export default function CotacaoPage() {
     }
     if (!quoteSettingsReady || !fleetSettingsReady) {
       setAnalysisError(`Antes de analisar, ${isAdmin ? 'salve' : 'peça ao administrador para salvar'} ${!quoteSettingsReady ? 'os percentuais em Tributos e seguro' : ''}${!quoteSettingsReady && !fleetSettingsReady ? ' e ' : ''}${!fleetSettingsReady ? 'a frota em Preço e frota' : ''}.`)
+      return
+    }
+    const truck = fleetVehicles.find(vehicle => vehicle.name === 'Truck')
+    if (Number(draft.linearMeters) > 0 && (!truck?.linearCapacityM || truck.linearCapacityM <= 0)) {
+      setAnalysisError('Para considerar o comprimento da maior peça, configure o comprimento útil do Truck em Preço e frota.')
       return
     }
     setAnalysisError('')
@@ -283,16 +294,19 @@ export default function CotacaoPage() {
       setMessage('Informe valor por km, peso máximo e cubagem máxima maiores que zero para todos os veículos.')
       return
     }
+    const truck = vehiclesDraft.find(vehicle => vehicle.name === 'Truck')
+    if (!truck || !Number.isFinite(truck.linearCapacityM) || Number(truck.linearCapacityM) <= 0) {
+      setMessage('O comprimento útil do Truck deve ser maior que zero.')
+      return
+    }
     setBusy(true)
     try {
       const { error } = await supabase.from('erp_fleet_settings').upsert({ id: 1, vehicles: vehiclesDraft, updated_by: user.id, updated_at: new Date().toISOString() })
       if (error) { setMessage('Não foi possível salvar a frota. Confirme se a migração da frota foi aplicada.'); return }
       setFleetVehicles(vehiclesDraft.map(vehicle => ({ ...vehicle })))
       setFleetSettingsReady(true)
-      if (fractionalRevisionId) {
-        const { data: current } = await supabase.from('erp_fractional_truck_active').select('revision_id').eq('id',1).maybeSingle()
-        if (current?.revision_id) setFractionalRevisionId(current.revision_id)
-      }
+      const { data: current } = await supabase.from('erp_fractional_truck_active').select('revision_id').eq('id',1).maybeSingle()
+      setFractionalRevisionId(current?.revision_id ?? null)
       setMessage('Frota salva. Novas análises usarão os valores por km e capacidades atualizados.')
     } finally { setBusy(false) }
   }
@@ -466,11 +480,13 @@ export default function CotacaoPage() {
         <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Extraia, calcule e avalie uma carga em um só lugar.</p>
       </div>
       <nav className="flex flex-wrap items-center gap-2" aria-label="Seções da cotação">
+        <button type="button" onClick={() => setTab('analisar')} className={`rounded-lg px-3 py-2 text-sm ${tab === 'analisar' ? 'bg-[#2878ef] text-white' : 'border border-[#dce4ef] text-[#39526f] dark:border-slate-700 dark:text-white'}`}>Analisar</button>
+        <button type="button" onClick={() => setTab('texto')} className={`rounded-lg px-3 py-2 text-sm ${tab === 'texto' ? 'bg-[#2878ef] text-white' : 'border border-[#dce4ef] text-[#39526f] dark:border-slate-700 dark:text-white'}`}>Montar texto</button>
         <button ref={settingsTriggerRef} type="button" aria-label="Configurações da cotação" title="Configurações da cotação" onClick={() => { setSettingsTab(isAdmin ? 'tributos' : 'mensagens'); setSettingsOpen(true) }} className="rounded-lg border border-[#dce4ef] px-3 py-2 text-[#173e91] hover:bg-blue-50 dark:border-slate-700 dark:text-white dark:hover:bg-slate-800">⚙</button>
       </nav>
     </div>
     {message && <p role="status" className="rounded-lg bg-blue-50 px-3 py-2 text-sm text-blue-900 dark:bg-blue-900/30 dark:text-blue-100">{message}</p>}
-    <CotacaoAnalysisView
+    {tab === 'analisar' && <CotacaoAnalysisView
       raw={raw}
       draft={draft}
       distance={distance}
@@ -509,7 +525,8 @@ export default function CotacaoPage() {
       onPdfPriceChange={editPdfPrice}
       onPrint={printProposal}
       onDownloadJson={() => download(`cotacao-${quoteId}.json`, JSON.stringify({ draft: printDraft, analysis }, null, 2), 'application/json')}
-    />
+    />}
+    {tab === 'texto' && <CotacaoTextBuilder draft={analysis?.snapshot?.draft ?? draft} prices={{ fracionado: analysis?.result.fracionado.total, dedicado: analysis?.result.dedicado.total }} />}
     {settingsOpen && <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-slate-950/70 p-3 print:hidden sm:p-6" onMouseDown={event => { if (event.target === event.currentTarget) setSettingsOpen(false) }}>
       <section ref={settingsDialogRef} role="dialog" aria-modal="true" aria-labelledby="cotacao-settings-title" className="max-h-[calc(100vh-1.5rem)] w-full max-w-5xl overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900 sm:max-h-[calc(100vh-3rem)]">
       <div className="sticky top-0 z-10 border-b border-slate-200 bg-white px-5 py-4 dark:border-slate-700 dark:bg-slate-900">
@@ -532,7 +549,7 @@ export default function CotacaoPage() {
       </div>}
       {isAdmin && settingsTab === 'precos' && <div className="space-y-4">
         <h3 className="font-semibold">Frota — valores e capacidades</h3>
-        <p className="text-xs text-slate-500 dark:text-slate-400">Edite o valor por km, o peso e a cubagem máximos de cada veículo. Novas análises usam a frota salva.</p>
+        <p className="text-xs text-slate-500 dark:text-slate-400">Edite o valor por km, peso e cubagem máximos. Informe também o comprimento útil do Truck para comparar com a maior peça da cotação.</p>
         <div className="grid gap-2">
           {vehiclesDraft.map((vehicle, index) => <div key={vehicle.name} className="grid gap-3 rounded-lg border border-slate-200 px-3 py-2 dark:border-slate-700 sm:grid-cols-[minmax(0,1fr)_repeat(3,minmax(110px,140px))] sm:items-end">
             <span className="truncate text-sm font-medium" title={vehicle.name}>{vehicle.name}</span>
@@ -545,12 +562,15 @@ export default function CotacaoPage() {
             <label className="text-xs text-slate-500 dark:text-slate-400">Cubagem máxima (m³)
               <input aria-label={`Cubagem máxima de ${vehicle.name}`} className={`${input} mt-1`} type="number" min="0.01" step="0.01" value={vehicle.volumeM3 || ''} onChange={event => setVehiclesDraft(previous => previous.map((item, i) => i === index ? { ...item, volumeM3: Number(event.target.value) } : item))} />
             </label>
+            {vehicle.name === 'Truck' && <label className="text-xs text-slate-500 dark:text-slate-400">Comprimento útil (m) para cotação linear
+              <input aria-label="Comprimento útil do Truck em metros" className={`${input} mt-1`} type="number" min="0.01" step="0.01" value={vehicle.linearCapacityM ?? ''} onChange={event => setVehiclesDraft(previous => previous.map((item, i) => i === index ? { ...item, linearCapacityM: event.target.value === '' ? undefined : Number(event.target.value) } : item))} />
+            </label>}
           </div>)}
         </div>
         <button type="button" disabled={busy} onClick={() => void saveFleet()} className="rounded-lg bg-[#2878ef] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Salvar frota</button>
         <div className="border-t border-slate-200 pt-4 dark:border-slate-700">
           <h4 className="font-semibold">Motor fracionado · Truck</h4>
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">O Truck é o veículo padrão do fracionado. O cálculo usa o peso máximo, a cubagem máxima e o valor por km cadastrados na linha Truck acima. Ao salvar a frota, uma nova revisão valerá para as próximas análises.</p>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">O Truck é o veículo padrão do fracionado. O cálculo compara peso, cubagem e comprimento da maior peça com os limites do Truck. A maior proporção define o custo de referência. Ao salvar a frota, uma nova revisão valerá para as próximas análises.</p>
           <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">{fractionalRevisionId ? `Revisão ativa: ${fractionalRevisionId.slice(0,8)}` : 'Motor ainda não ativado no banco.'}</p>
         </div>
       </div>

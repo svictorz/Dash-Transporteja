@@ -1,6 +1,6 @@
 import type { Route } from '@/lib/services/routes'
 import { filterRoutesByDateRange, getRouteOperationalDate, startOfDay, endOfDay } from './route-period-filter'
-import { getRouteCommissionValue, getRouteDriverTotalValue, getRouteNetFreightValue, getRouteTaxesValue, getRouteSeguroValue } from './freight-financials'
+import { getRouteDriverTotalValue, getRouteNetFreightValue, getRouteTaxesValue, getRouteSeguroValue } from './freight-financials'
 
 export type DashboardPeriod = '7d' | '15d' | 'month' | 'lastMonth' | 'all' | 'custom'
 export type DashboardCustomRange = { start: string; end: string }
@@ -49,21 +49,17 @@ const finite = (value: number | null | undefined) => Number.isFinite(Number(valu
 export const dashboardFreightValue = (route: Route) => finite(route.freight_value ?? route.nf_value)
 export const dashboardMonthKey = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-01`
 const dayKey = (date: Date) => `${dashboardMonthKey(date).slice(0, 7)}-${String(date.getDate()).padStart(2, '0')}`
-const getRouteActivityDate = (route: Route) => {
-  const created = route.created_at ? new Date(route.created_at) : null
-  return created && Number.isFinite(created.getTime()) ? created : getRouteOperationalDate(route)
-}
 
-export function summarizeDashboardRoutes(routes: Route[], rate?: number | null) {
-  const total = routes.reduce((sum, route) => ({
+export function summarizeDashboardRoutes(routes: Route[]) {
+  const eligible = routes.filter(route => route.status !== 'cancelled')
+  const total = eligible.reduce((sum, route) => ({
     freight: sum.freight + dashboardFreightValue(route),
-    commissions: sum.commissions + finite(getRouteCommissionValue(route, rate)),
     drivers: sum.drivers + finite(getRouteDriverTotalValue(route)),
     taxes: sum.taxes + finite(getRouteTaxesValue(route)),
     net: sum.net + finite(getRouteNetFreightValue(route)),
     insurance: sum.insurance + finite(getRouteSeguroValue(route)),
-  }), { freight: 0, commissions: 0, drivers: 0, taxes: 0, net: 0, insurance: 0 })
-  return { ...total, count: routes.length, ticket: routes.length ? total.freight / routes.length : 0 }
+  }), { freight: 0, drivers: 0, taxes: 0, net: 0, insurance: 0 })
+  return { ...total, count: eligible.length, ticket: eligible.length ? total.freight / eligible.length : 0 }
 }
 
 export function dashboardVariation(current: number, previous: number): number | null {
@@ -82,21 +78,21 @@ export function monthlyGoalProgress(revenue: number, goal: number | null) {
 
 export type DashboardPoint = { key: string; date: Date; value: number; count: number }
 
-export function buildDashboardMetrics(routes: Route[], userId: string | null, period: DashboardPeriod, now: Date, rate?: number | null, customRange?: DashboardCustomRange) {
+export function buildDashboardMetrics(routes: Route[], userId: string | null, period: DashboardPeriod, now: Date, customRange?: DashboardCustomRange) {
   // A visão pessoal não se amplia com o cargo ou com as permissões da Performance.
-  const owned = userId ? routes.filter(route => route.created_by_user_id === userId) : []
+  const owned = userId ? routes.filter(route => route.created_by_user_id === userId && route.status !== 'cancelled') : []
   const range = dashboardPeriodRange(period, now, customRange)
   const current = filterRoutesByDateRange(owned, range.start, range.end)
   const previous = period === 'all' ? [] : filterRoutesByDateRange(owned, range.prevStart, range.prevEnd)
   const monthRange = dashboardPeriodRange('month', now)
-  const monthlyTotals = summarizeDashboardRoutes(filterRoutesByDateRange(owned, monthRange.start, monthRange.end), rate)
+  const monthlyTotals = summarizeDashboardRoutes(filterRoutesByDateRange(owned, monthRange.start, monthRange.end))
   const monthlyRevenue = monthlyTotals.freight
   const monthlyNet = monthlyTotals.net
 
-  // A atividade acompanha o filtro do Dashboard, mas mede cadastros: created_at,
-  // com fallback para a data operacional em registros antigos.
+  // O quadro de fretes usa exatamente as rotas do filtro global e a mesma
+  // data operacional do gráfico, evitando misturar período de cadastro com coleta.
   const activityMonthly = period === 'all' || (period === 'custom' && range.start !== null && range.end !== null && range.end.getTime() - range.start.getTime() >= 60 * 86400000)
-  const activityDates = owned.map(getRouteActivityDate).filter((date): date is Date => date !== null)
+  const activityDates = current.map(getRouteOperationalDate).filter((date): date is Date => date !== null)
   const earliestActivity = activityDates.length ? new Date(Math.min(...activityDates.map(date => date.getTime()))) : startOfDay(now)
   const latestActivity = activityDates.length ? new Date(Math.max(...activityDates.map(date => date.getTime()))) : endOfDay(now)
   const activityStart = range.start ?? startOfDay(earliestActivity)
@@ -111,8 +107,8 @@ export function buildDashboardMetrics(routes: Route[], userId: string | null, pe
     else activityCursor.setDate(activityCursor.getDate() + 1)
   }
   const activityMap = new Map(activity.map(point => [point.key, point]))
-  for (const route of owned) {
-    const date = getRouteActivityDate(route)
+  for (const route of current) {
+    const date = getRouteOperationalDate(route)
     const point = date && activityMap.get(activityMonthly ? dashboardMonthKey(date) : dayKey(date))
     if (point) { point.count++; point.value += dashboardFreightValue(route) }
   }
@@ -146,5 +142,5 @@ export function buildDashboardMetrics(routes: Route[], userId: string | null, pe
     }
     return time(b) - time(a) || b.freight_id - a.freight_id
   }).slice(0, 7)
-  return { current: summarizeDashboardRoutes(current, rate), previous: summarizeDashboardRoutes(previous, rate), series, activity, recent, monthlyRevenue, monthlyNet, range, monthly, activityMonthly }
+  return { current: summarizeDashboardRoutes(current), previous: summarizeDashboardRoutes(previous), series, activity, recent, monthlyRevenue, monthlyNet, range, monthly, activityMonthly }
 }

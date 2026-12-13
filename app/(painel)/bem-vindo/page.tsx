@@ -9,9 +9,6 @@ import { validatePhone } from '@/lib/utils/validation'
 import FadeIn from '@/components/animations/FadeIn'
 import { BRAND_NAME } from '@/lib/constants/brand'
 
-/** Créditos de boas-vindas desativados (SaaS sem limite por saldo). */
-const WELCOME_CREDITS = 0
-
 export default function BemVindoPage() {
   const router = useRouter()
   const [loading, setLoading] = useState(true)
@@ -129,9 +126,7 @@ export default function BemVindoPage() {
         })
         .eq('id', session.user.id)
 
-      const { error: rpcError } = await supabase.rpc('complete_onboarding', {
-        welcome_credits: WELCOME_CREDITS,
-      })
+      const { error: rpcError } = await supabase.rpc('complete_onboarding')
       if (rpcError) {
         setSubmitError(rpcError.message || 'Erro ao concluir. Tente novamente.')
         setSubmitting(false)
@@ -148,9 +143,7 @@ export default function BemVindoPage() {
     setSubmitError('')
     setSubmitting(true)
     try {
-      const { error } = await supabase.rpc('complete_onboarding', {
-        welcome_credits: WELCOME_CREDITS,
-      })
+      const { error } = await supabase.rpc('complete_onboarding')
       if (error) {
         setSubmitError(error.message || 'Erro ao continuar. Tente novamente.')
         setSubmitting(false)

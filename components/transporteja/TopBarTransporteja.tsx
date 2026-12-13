@@ -3,11 +3,13 @@
 import { useState, useEffect, useRef } from 'react'
 import { motion } from 'framer-motion'
 import FadeIn from '@/components/animations/FadeIn'
-import { Search, Settings, User, ChevronDown, X, Truck, RefreshCw, Menu, LogOut } from 'lucide-react'
+import { User, ChevronDown, X, Truck, RefreshCw, Menu, LogOut } from 'lucide-react'
 import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase/client'
 import { BRAND_NAME_SHORT } from '@/lib/constants/brand'
-import { dashboardRoleLabel } from '@/lib/utils/roles'
+import { canViewBonusProgress, dashboardRoleLabel } from '@/lib/utils/roles'
+import BonusProgress from './BonusProgress'
+import FinanceDueBell from '@/components/finance/FinanceDueBell'
 
 interface UserInfo {
   name?: string | null
@@ -177,10 +179,6 @@ export default function TopBarTransporteja({ onMenuClick }: TopBarTransportejaPr
     setIsRefreshing(false)
   }
 
-  const handleSettings = () => {
-    router.push('/configuracoes')
-  }
-
   const handleLogout = async () => {
     try {
       await fetch('/api/auth/signout', { method: 'POST' })
@@ -192,7 +190,7 @@ export default function TopBarTransporteja({ onMenuClick }: TopBarTransportejaPr
 
   return (
     <header className="glass border-b border-white/20 px-6 py-4 backdrop-blur-xl relative z-10">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-4 sm:flex-nowrap">
         {/* Logo e Título - Estilo Stakent */}
         <FadeIn delay={0.1} direction="right">
           <div className="flex items-center gap-3 md:gap-4">
@@ -213,24 +211,11 @@ export default function TopBarTransporteja({ onMenuClick }: TopBarTransportejaPr
           </div>
         </FadeIn>
 
+        {canViewBonusProgress(user?.role) && <div className="ml-auto min-w-0 w-48 shrink-0 px-2 sm:w-56 xl:w-64"><BonusProgress /></div>}
+
         {/* Ações do Header - Estilo Stakent */}
         <div className="flex items-center gap-2 md:gap-3">
-          {/* Busca */}
-          <FadeIn delay={0.2} direction="down">
-            <div className="relative hidden lg:block">
-              <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400 w-4 h-4" />
-              <input
-                type="text"
-                placeholder="Buscar..."
-                className="w-48 xl:w-64 pl-9 pr-4 py-2 glass-card border border-white/30 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-slate-800/50 focus:border-transparent transition-all"
-              />
-            </div>
-            {/* Botão busca mobile */}
-            <button type="button" className="p-2 text-gray-600 hover:bg-white/50 rounded-xl transition-colors backdrop-blur-sm lg:hidden dark:text-slate-300 dark:hover:bg-white/10" aria-label="Buscar" title="Buscar">
-              <Search className="w-5 h-5" />
-            </button>
-          </FadeIn>
-
+          <FinanceDueBell />
           {/* Refresh */}
           <FadeIn delay={0.25} direction="down">
             <motion.button
@@ -246,20 +231,6 @@ export default function TopBarTransporteja({ onMenuClick }: TopBarTransportejaPr
               <RefreshCw 
                 className={`w-5 h-5 ${isRefreshing ? 'animate-spin' : ''}`} 
               />
-            </motion.button>
-          </FadeIn>
-
-          {/* Configurações */}
-          <FadeIn delay={0.3} direction="down">
-            <motion.button
-              type="button"
-              whileHover={{ scale: 1.1 }}
-              whileTap={{ scale: 0.98 }}
-              onClick={handleSettings}
-              className="p-2 text-gray-600 hover:bg-white/50 rounded-xl transition-colors backdrop-blur-sm dark:text-slate-300 dark:hover:bg-white/10"
-              title="Configurações"
-            >
-              <Settings className="w-5 h-5" />
             </motion.button>
           </FadeIn>
 

@@ -4,6 +4,12 @@ import { FormEvent, useEffect, useMemo, useState } from 'react'
 import { CalendarDays, Clock3, Plus, Truck, Users, BellRing } from 'lucide-react'
 import { supabase } from '@/lib/supabase/client'
 import { DATE_BR_NUMERIC } from '@/lib/utils/date-format'
+import { useCurrentUser } from '@/lib/hooks/useCurrentUser'
+import { isSuperAdminEmail } from '@/lib/utils/roles'
+import { loadFinance } from '@/lib/services/internal-finance'
+import { dateLabel, money } from '@/lib/finance/domain'
+import { calendarReminderDate, financeCalendarTransactions } from '@/lib/finance/due-alerts'
+import { canViewCalendar } from '@/lib/utils/roles'
 
 type TipoCompromisso = 'entrega' | 'recebimento' | 'reuniao' | 'outro'
 
@@ -13,7 +19,7 @@ interface AgendaEvento {
   tipo: TipoCompromisso
   titulo: string
   descricao?: string | null
-  origem: 'rota' | 'manual'
+  origem: 'rota' | 'manual' | 'financeiro'
 }
 
 interface CompromissoForm {
@@ -110,6 +116,10 @@ function iconTipo(tipo: TipoCompromisso) {
 }
 
 export default function CalendarioPage() {
+  const { user, loading: userLoading, refresh: refreshUser } = useCurrentUser()
+  const canAccess = canViewCalendar(user?.role)
+  const financeAllowed = !!user && (user.role === 'admin' || user.role === 'financeiro' || isSuperAdminEmail(user.email))
+  const [financeEvents, setFinanceEvents] = useState<AgendaEvento[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [currentUserId, setCurrentUserId] = useState<string | null>(null)
@@ -125,6 +135,26 @@ export default function CalendarioPage() {
     hora: '09:00',
   })
   const [isSaving, setIsSaving] = useState(false)
+
+  useEffect(() => {
+    if (!financeAllowed) { setFinanceEvents([]); return }
+    let active = true
+    const load = async () => {
+      try {
+        const data = (await loadFinance()).data
+        const events = financeCalendarTransactions(data, '1900-01-01', '2200-12-31').flatMap(t => [
+          { id: `finance-due-${t.id}`, dataHora: `${t.date}T12:00:00`, tipo: 'outro' as const, titulo: `Vencimento: ${t.description}`, descricao: `${dateLabel(t.date)} · ${money(-t.amount)}`, origem: 'financeiro' as const },
+          { id: `finance-early-${t.id}`, dataHora: `${calendarReminderDate(t.date)}T12:00:00`, tipo: 'outro' as const, titulo: `Em 48 horas: ${t.description}`, descricao: `Vence em ${dateLabel(t.date)} · ${money(-t.amount)}`, origem: 'financeiro' as const },
+        ])
+        if (active) setFinanceEvents(events)
+      } catch { if (active) setFinanceEvents([]) }
+    }
+    void load()
+    const timer = window.setInterval(() => { void load() }, 60_000)
+    return () => { active = false; window.clearInterval(timer) }
+  }, [financeAllowed])
+
+  const allEvents = useMemo(() => [...eventos, ...financeEvents], [eventos, financeEvents])
 
   const loadAgenda = async () => {
     try {
@@ -209,27 +239,27 @@ export default function CalendarioPage() {
   }
 
   useEffect(() => {
-    loadAgenda()
-  }, [])
+    if (canAccess) void loadAgenda()
+  }, [canAccess])
 
   const eventosDoDia = useMemo(() => {
-    return eventos.filter((e) => e.dataHora.slice(0, 10) === selectedDate)
-  }, [eventos, selectedDate])
+    return allEvents.filter((e) => e.dataHora.slice(0, 10) === selectedDate)
+  }, [allEvents, selectedDate])
 
   const eventosDoMes = useMemo(() => {
     const month = calendarBaseDate.getMonth()
     const year = calendarBaseDate.getFullYear()
-    return eventos.filter((e) => {
+    return allEvents.filter((e) => {
       const d = new Date(e.dataHora)
       return d.getMonth() === month && d.getFullYear() === year
     })
-  }, [eventos, calendarBaseDate])
+  }, [allEvents, calendarBaseDate])
 
   const stats = useMemo(() => {
-    const pendentes = eventos.filter((e) => new Date(e.dataHora).getTime() >= new Date().getTime()).length
-    const concluidos = Math.max(0, eventos.length - pendentes)
-    return { total: eventos.length, pendentes, concluidos }
-  }, [eventos])
+    const pendentes = allEvents.filter((e) => new Date(e.dataHora).getTime() >= new Date().getTime()).length
+    const concluidos = Math.max(0, allEvents.length - pendentes)
+    return { total: allEvents.length, pendentes, concluidos }
+  }, [allEvents])
 
   const monthGrid = useMemo(() => buildMonthGrid(calendarBaseDate), [calendarBaseDate])
 
@@ -243,12 +273,12 @@ export default function CalendarioPage() {
 
   const eventCountByDay = useMemo(() => {
     const map = new Map<string, number>()
-    eventos.forEach((e) => {
+    allEvents.forEach((e) => {
       const key = e.dataHora.slice(0, 10)
       map.set(key, (map.get(key) || 0) + 1)
     })
     return map
-  }, [eventos])
+  }, [allEvents])
 
   const handleAddCompromisso = async (e: FormEvent) => {
     e.preventDefault()
@@ -281,6 +311,9 @@ export default function CalendarioPage() {
       setIsSaving(false)
     }
   }
+
+  if (userLoading) return <div className="p-6 text-sm text-slate-500">Verificando acesso ao Calendário…</div>
+  if (!canAccess) return <section className="rounded-xl border border-slate-200 p-6 text-sm"><p>{user?.roleResolved ? 'Acesso ao Calendário restrito a Administrador, Financeiro, Fiscal e Operacional.' : 'Não foi possível confirmar seu acesso ao Calendário.'}</p>{!user?.roleResolved && <button type="button" onClick={() => void refreshUser()} className="mt-3 font-semibold text-blue-600 underline">Tentar novamente</button>}</section>
 
   return (
     <div lang="pt-BR" className="max-w-[1400px] mx-auto space-y-6">
@@ -420,7 +453,7 @@ export default function CalendarioPage() {
                           {labelTipo(evento.tipo)}
                         </span>
                         <span className="px-2 py-0.5 rounded-full bg-gray-100 text-gray-600">
-                          {evento.origem === 'rota' ? 'Automático' : 'Manual'}
+                          {evento.origem === 'rota' ? 'Automático' : evento.origem === 'financeiro' ? 'Financeiro' : 'Manual'}
                         </span>
                       </div>
                       {evento.descricao ? <p className="text-sm text-gray-600 mt-2">{evento.descricao}</p> : null}

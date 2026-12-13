@@ -17,22 +17,22 @@ const { buildDashboardMetrics, dashboardPeriodRange, monthlyGoalProgress, dashbo
 const { formatFreightShare } = load('lib/utils/freight-financials.ts')
 const route = (id, overrides = {}) => ({ id: String(id), freight_id: id, created_by_user_id: 'seller', status: 'delivered', pickup_date: '2026-11-07', created_at: `2026-11-07T12:${String(id).padStart(2, '0')}:00Z`, freight_value: 1000, driver_value: 300, vale_pedagio: 50, vale_pedagio_incluso: false, financial_calculation_version: 2, taxes_percent: 18, seguro_percent: 0, ...overrides })
 const now = new Date(2026, 10, 7, 12)
-const routes = [route(1), route(2, { created_by_user_id: 'other', freight_value: 999999 }), route(3, { pickup_date: '2026-10-07', freight_value: 2000 }), route(4, { pickup_date: '2026-11-01', financial_calculation_version: 1, driver_value: 400, net_freight_value: 444, commission_value: 123 }), route(5, { pickup_date: '', estimated_delivery: '2026-11-03', freight_value: 500 }), route(6, { pickup_date: '', estimated_delivery: '', freight_value: 42 })]
-const metrics = buildDashboardMetrics(routes, 'seller', 'month', now, 20)
+const routes = [route(1), route(2, { created_by_user_id: 'other', freight_value: 999999 }), route(3, { pickup_date: '2026-10-07', freight_value: 2000 }), route(4, { pickup_date: '2026-11-01', financial_calculation_version: 1, driver_value: 400, net_freight_value: 444 }), route(5, { pickup_date: '', estimated_delivery: '2026-11-03', freight_value: 500 }), route(6, { pickup_date: '', estimated_delivery: '', freight_value: 42 })]
+const metrics = buildDashboardMetrics(routes, 'seller', 'month', now)
 assert.equal(metrics.current.freight, 2500)
 assert.equal(metrics.current.count, 3)
 assert.equal(metrics.current.ticket, 2500 / 3)
 assert.equal(metrics.previous.freight, 2000)
 assert.equal(metrics.current.drivers, 1100) // Legacy driver 400; two v2 drivers 350.
 assert.equal(metrics.current.net, 470 + 444 + 60) // Saved historical net is untouched.
-assert.equal(metrics.current.commissions, 94 + 123 + 12)
+assert.equal('commissions' in metrics.current, false)
 assert.equal(metrics.monthlyNet, 470 + 444 + 60)
 assert.equal(metrics.series.reduce((sum, point) => sum + point.value, 0), metrics.current.freight)
 assert.equal(metrics.activity.length, 7)
 assert.equal(metrics.activity[0].key, '2026-11-01')
 assert.equal(metrics.activity[6].key, '2026-11-07')
-assert.equal(metrics.activity.reduce((sum, point) => sum + point.count, 0), 5)
-assert.equal(metrics.activity[6].count, 5) // Registration date, not scheduled pickup.
+assert.equal(metrics.activity.reduce((sum, point) => sum + point.count, 0), 3)
+assert.equal(metrics.activity[6].count, 1) // Same operational date as the global filter.
 assert.equal(metrics.activity[1].count, 0)
 assert.ok(metrics.recent.every(route => route.created_by_user_id === 'seller'))
 assert.equal(metrics.recent[0].id, '6') // Latest registration, even without operational date.
@@ -56,7 +56,7 @@ const custom = dashboardPeriodRange('custom', new Date(2026, 10, 12, 12), { star
 assert.deepEqual([date(custom.start), date(custom.end), date(custom.prevStart), date(custom.prevEnd)], ['2026-11-03', '2026-11-10', '2026-10-26', '2026-11-02'])
 assert.throws(() => dashboardPeriodRange('custom', now, { start: '2026-11-10', end: '2026-11-03' }), /intervalo/i)
 assert.throws(() => dashboardPeriodRange('custom', now, { start: '2026-02-30', end: '2026-03-01' }), /intervalo/i)
-assert.equal(buildDashboardMetrics(routes, 'seller', 'custom', now, 20, { start: '2026-11-01', end: '2026-11-07' }).current.freight, 2500)
+assert.equal(buildDashboardMetrics(routes, 'seller', 'custom', now, { start: '2026-11-01', end: '2026-11-07' }).current.freight, 2500)
 const activityRoutes = [
   route(1, { created_at: '2026-10-25T12:00:00Z' }),
   route(2, { created_at: '2026-11-01T12:00:00Z' }),
@@ -67,9 +67,9 @@ const fifteenActivity = buildDashboardMetrics(activityRoutes, 'seller', '15d', n
 assert.equal(fifteenActivity.activity.length, 15)
 assert.equal(fifteenActivity.activity[0].key, '2026-10-24')
 assert.equal(fifteenActivity.activity.reduce((sum, point) => sum + point.count, 0), 4)
-const customActivity = buildDashboardMetrics(activityRoutes, 'seller', 'custom', now, undefined, { start: '2026-11-01', end: '2026-11-06' })
+const customActivity = buildDashboardMetrics(activityRoutes, 'seller', 'custom', now, { start: '2026-11-01', end: '2026-11-06' })
 assert.equal(customActivity.activity.length, 6)
-assert.equal(customActivity.activity.reduce((sum, point) => sum + point.count, 0), 2)
+assert.equal(customActivity.activity.reduce((sum, point) => sum + point.count, 0), 0)
 assert.equal(buildDashboardMetrics(activityRoutes, 'seller', 'all', now).activityMonthly, true)
 assert.equal(dashboardVariation(0, 0), 0)
 assert.equal(dashboardVariation(100, 0), null)

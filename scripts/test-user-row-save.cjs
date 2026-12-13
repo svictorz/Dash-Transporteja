@@ -6,7 +6,7 @@ const vm = require('node:vm')
 const ts = require('typescript')
 const React = require('react')
 const root = path.resolve(__dirname, '..')
-const seller = { id: 'seller', name: 'Vendedor', email: 'seller@example.invalid', role: 'comercial', commission_rate: 30 }
+const seller = { id: 'seller', name: 'Vendedor', email: 'seller@example.invalid', role: 'comercial' }
 
 function harness(superAdmin = true) {
   const state = [], calls = [], cache = new Map()
@@ -38,7 +38,7 @@ function harness(superAdmin = true) {
     }, fetch: async (url, options) => {
       const payload = JSON.parse(options.body)
       calls.push({ kind: 'profile', ...payload })
-      return { ok: true, json: async () => ({ user: { ...seller, role: payload.role ?? seller.role, commission_rate: payload.commissionRate ?? seller.commission_rate } }) }
+      return { ok: true, json: async () => ({ user: { ...seller, role: payload.role ?? seller.role } }) }
     } }
     vm.runInNewContext(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.ReactJSX } }).outputText, context, { filename })
     cache.set(filename, context.exports)
@@ -58,9 +58,6 @@ function harness(superAdmin = true) {
   const page = harness()
   const role = () => page.find(node => node.type === 'select' && node.props['aria-label'] === 'Permissão de Vendedor')
   role().onChange({ target: { value: 'operacional' } })
-  const commission = page.find(node => node.props['aria-label'] === 'Comissão de Vendedor')
-  commission.onChange({ target: { value: '22.5' } })
-  if (commission.onBlur) await commission.onBlur()
   const goal = () => page.find(node => node.props['aria-label'] === 'Meta mensal de Vendedor')
   const netGoal = () => page.find(node => node.props['aria-label'] === 'Meta de lucro líquido de Vendedor')
   goal().onChange({ target: { value: '10000' } })
@@ -69,7 +66,7 @@ function harness(superAdmin = true) {
   const save = () => page.find(node => node.type === 'button' && node.props['aria-label'] === 'Salvar alterações de Vendedor')
   page.failGoal(true)
   await save().onClick()
-  assert.deepEqual(page.calls[0], { kind: 'profile', userId: 'seller', role: 'operacional', commissionRate: 22.5 })
+  assert.deepEqual(page.calls[0], { kind: 'profile', userId: 'seller', role: 'operacional' })
   assert.equal(page.calls[1].amount, 10000)
   assert.equal(page.calls[1].netAmount, 2000)
   assert.equal(goal().value, '10000', 'Failed goal must keep its draft for retry')
@@ -90,13 +87,12 @@ function harness(superAdmin = true) {
   assert.equal(invalid.calls[0].role, 'fiscal')
 
   const admin = harness(false)
-  assert.equal(admin.find(node => node.props['aria-label'] === 'Permissão de Vendedor').disabled, true)
-  assert.equal(admin.find(node => node.props['aria-label'] === 'Comissão de Vendedor').disabled, true)
+  assert.equal(admin.find(node => node.props['aria-label'] === 'Permissão de Vendedor').disabled, false)
   admin.find(node => node.props['aria-label'] === 'Meta mensal de Vendedor').onChange({ target: { value: '5000' } })
   admin.find(node => node.props['aria-label'] === 'Meta de lucro líquido de Vendedor').onChange({ target: { value: '1200' } })
   await admin.find(node => node.props['aria-label'] === 'Salvar alterações de Vendedor').onClick()
   assert.equal(admin.calls.length, 1)
   assert.equal(admin.calls[0].kind, 'goal')
   assert.equal(admin.calls[0].netAmount, 1200)
-  console.log('PASS: explicit row save, combined profile changes, goal retry, validation before writes and unchanged admin restrictions')
+  console.log('PASS: explicit row save, profile changes, goal retry, validation before writes')
 })().catch(error => { console.error(error); process.exitCode = 1 })

@@ -9,7 +9,7 @@ import { dashboardFreightValue, dashboardMonthKey } from '@/lib/utils/dashboard-
 import { formatBRL, getRouteNetFreightValue } from '@/lib/utils/freight-financials'
 import { getRouteOperationalDate } from '@/lib/utils/route-period-filter'
 import { isPerformanceSellerRole } from '@/lib/utils/roles'
-import { smoothChartPath } from '@/lib/utils/chart-path'
+import { smoothChartPath } from '@/lib/utils/smooth-chart-path'
 
 type Seller = { id: string; name: string | null; email: string; role: string }
 type Point = { key: string; date: Date; total: number; count: number; bySeller: Record<string, { value: number; count: number }> }
@@ -17,6 +17,11 @@ type Series = { id: string; name: string; color: string }
 
 const panel = 'rounded-2xl border border-slate-200 bg-white p-5 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100'
 const colors = ['#3b82f6', '#10b981', '#a855f7', '#f97316', '#e11d48', '#06b6d4', '#eab308', '#8b5cf6', '#14b8a6', '#f43f5e']
+const seriesColor = (id: string) => {
+  let hash = 0
+  for (let index = 0; index < id.length; index += 1) hash = (hash * 31 + id.charCodeAt(index)) | 0
+  return colors[Math.abs(hash) % colors.length]
+}
 const dateKey = (date: Date, monthly: boolean) => monthly
   ? dashboardMonthKey(date).slice(0, 7)
   : `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
@@ -174,8 +179,7 @@ export function PerformanceCharts({ rows, activityRows, allRows, sellers, select
     const ids = selectedSeller === 'all' ? Array.from(new Set([...rows.map(route => route.created_by_user_id ?? '__sem_responsavel__'), ...activity.flatMap(point => Object.keys(point.bySeller))])) : [selectedSeller]
     const orderedIds = Array.from(new Set(['__sem_responsavel__', ...sellers.map(seller => seller.id), ...ids])).sort((a, b) => (sellers.find(s => s.id === a)?.name ?? a).localeCompare(sellers.find(s => s.id === b)?.name ?? b))
     return ids.sort((a, b) => orderedIds.indexOf(a) - orderedIds.indexOf(b)).map(id => {
-      const index = orderedIds.indexOf(id)
-      return { id, name: id === '__sem_responsavel__' ? 'Sem responsável' : sellers.find(s => s.id === id)?.name || sellers.find(s => s.id === id)?.email || 'Vendedor', color: colors[index] ?? `hsl(${(index * 137.508) % 360} 70% 50%)` }
+      return { id, name: id === '__sem_responsavel__' ? 'Sem responsável' : sellers.find(s => s.id === id)?.name || sellers.find(s => s.id === id)?.email || 'Vendedor', color: seriesColor(id) }
     })
   }, [rows, activity, sellers, selectedSeller])
   const fallbackSeries = [{ id: selectedSeller, name: 'Vendedor', color: colors[0] }]

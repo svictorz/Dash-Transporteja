@@ -8,6 +8,7 @@
 
 # next.js
 /.next/
+/.next-dev/
 /out/
 .next-preview-*/
 .next-dev-*.log
@@ -56,3 +57,9 @@ next-env.d.ts
 
 # graphify
 graphify-out/
+
+# arquivos locais e utilitários antigos com credenciais
+dev-server.*.log
+dev-server-restart.*.log
+scripts/apply-migrations.mjs
+scripts/apply-migrations-manual.mjs

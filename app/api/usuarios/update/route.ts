@@ -13,13 +13,6 @@ function normalizeRole(value: unknown): AssignableRole | undefined | null {
   return ASSIGNABLE_ROLES.includes(value as AssignableRole) ? (value as AssignableRole) : null
 }
 
-function normalizeCommissionRate(value: unknown): number | undefined | null {
-  if (value === undefined) return undefined
-  if (value === null || value === '') return null
-  const parsed = typeof value === 'number' ? value : Number(String(value).replace(',', '.'))
-  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) return null
-  return Math.round(parsed * 100) / 100
-}
 
 export async function POST(request: Request) {
   let payload: Record<string, unknown>
@@ -31,7 +24,8 @@ export async function POST(request: Request) {
 
   const userId = typeof payload.userId === 'string' ? payload.userId : ''
   const role = normalizeRole(payload.role)
-  const commissionRate = normalizeCommissionRate(payload.commissionRate)
+  const highPerformance = payload.highPerformance
+  const performanceLeader = payload.performanceLeader
 
   if (!userId) {
     return NextResponse.json({ error: 'userId e obrigatorio' }, { status: 400 })
@@ -39,17 +33,29 @@ export async function POST(request: Request) {
   if (role === null) {
     return NextResponse.json({ error: 'Funcao invalida' }, { status: 400 })
   }
-  if (commissionRate === null) {
-    return NextResponse.json({ error: 'Comissao deve estar entre 0 e 100' }, { status: 400 })
+  if (highPerformance !== undefined && typeof highPerformance !== 'boolean') {
+    return NextResponse.json({ error: 'Seleção de alta performance inválida' }, { status: 400 })
   }
-  if (role === undefined && commissionRate === undefined) {
+  if (performanceLeader !== undefined && typeof performanceLeader !== 'boolean') {
+    return NextResponse.json({ error: 'Destaque de liderança inválido' }, { status: 400 })
+  }
+  if (role === undefined && highPerformance === undefined && performanceLeader === undefined) {
     return NextResponse.json({ error: 'Nenhuma alteracao informada' }, { status: 400 })
   }
 
   const serverClient = createServerClient()
   const { data: { user: caller } } = await serverClient.auth.getUser()
-  if (!caller || !isSuperAdminEmail(caller.email)) {
+  if (!caller) {
     return NextResponse.json({ error: 'Nao autorizado' }, { status: 403 })
+  }
+
+  const { data: callerProfile } = await serverClient.from('users').select('role').eq('id', caller.id).maybeSingle()
+  const callerIsSuperAdmin = isSuperAdminEmail(caller.email)
+  if (!callerIsSuperAdmin && callerProfile?.role !== 'admin') {
+    return NextResponse.json({ error: 'Apenas administradores podem atribuir cargos e configurar os dashboards' }, { status: 403 })
+  }
+  if (role === 'admin' && !callerIsSuperAdmin) {
+    return NextResponse.json({ error: 'Apenas o super admin pode promover outro usuário a administrador' }, { status: 403 })
   }
 
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
@@ -64,7 +70,7 @@ export async function POST(request: Request) {
 
   const { data: target, error: targetError } = await admin
     .from('users')
-    .select('id, email, role, commission_rate')
+    .select('id, email, role')
     .eq('id', userId)
     .single()
 
@@ -76,15 +82,16 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Super admins nao podem deixar de ser administradores' }, { status: 400 })
   }
 
-  const update: { role?: DashboardUserRole; commission_rate?: number } = {}
+  const update: { role?: DashboardUserRole; high_performance?: boolean; performance_leader?: boolean } = {}
   if (role !== undefined) update.role = role as DashboardUserRole
-  if (commissionRate !== undefined) update.commission_rate = commissionRate
+  if (highPerformance !== undefined) update.high_performance = highPerformance
+  if (performanceLeader !== undefined) update.performance_leader = performanceLeader
 
   const { data: savedProfile, error: updateError } = await admin
     .from('users')
     .update(update)
     .eq('id', userId)
-    .select('id, email, name, role, commission_rate, created_at')
+    .select('id, email, name, role, high_performance, performance_leader, created_at')
     .single()
 
   if (updateError) {
