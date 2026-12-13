@@ -16,14 +16,12 @@ import {
   Shield,
   BarChart3,
   CalendarDays,
-  Columns,
   UserCog,
-  Wallet,
-  Calculator
+  Wallet
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { useCurrentUser } from '@/lib/hooks/useCurrentUser'
-import { canManageFinancials, canOperacionalAccessPanelPath, canSupervisorAccessPanelPath, canViewCalendar, canViewOperationalControl, isSuperAdminEmail } from '@/lib/utils/roles'
+import { canManageFinancials, canOperacionalAccessPanelPath, canSupervisorAccessPanelPath, isSuperAdminEmail } from '@/lib/utils/roles'
 import { FINANCIAL_CONTROL_ENABLED } from '@/lib/constants/features'
 
 interface MenuItem {
@@ -84,13 +82,9 @@ export default function SidebarTransporteja({ isMobileOpen = false, onMobileClos
     { icon: LayoutDashboard, label: 'Dashboard', path: '/inicio' },
     { icon: Users, label: 'Clientes', path: '/clientes' },
     { icon: Route, label: 'Rotas', path: '/rotas' },
-    ...(canViewOperationalControl(currentUser?.role) ? [{ icon: Columns, label: 'Controle Operacional', path: '/controle-operacional' } as MenuItem] : []),
     { icon: FileText, label: 'Cotação', path: '/propostas' },
-    ...(canViewCalendar(currentUser?.role) ? [{ icon: CalendarDays, label: 'Calendário', path: '/calendario' } as MenuItem] : []),
+    { icon: CalendarDays, label: 'Calendário', path: '/calendario' },
     { icon: BarChart3, label: 'Performance', path: '/performance' },
-    ...((currentUser?.role === 'admin' || currentUser?.role === 'financeiro' || isSuperAdminEmail(currentUser?.email))
-      ? [{ icon: Wallet, label: 'Financeiro', path: '/financeiro' } as MenuItem]
-      : []),
     ...(FINANCIAL_CONTROL_ENABLED && hasFinancialAccess
       ? [{ icon: Wallet, label: 'Controle Financeiro', path: '/controle-financeiro' } as MenuItem]
       : []),

@@ -23,13 +23,12 @@ import { useCurrentUser } from '@/lib/hooks/useCurrentUser'
 import type { Route } from '@/lib/services/routes'
 import { formatDateDdMmYyyy } from '@/lib/utils/date-format'
 import { filterRoutesByDateRange } from '@/lib/utils/route-period-filter'
-import { routeStatusDot, routeStatusLabel } from '@/lib/constants/route-status'
 import { canManageFinancials, isSuperAdminEmail } from '@/lib/utils/roles'
 import { useColumnPrefs, type ColumnDef } from '@/lib/hooks/useColumnPrefs'
 import BrandLoading from '@/components/transporteja/BrandLoading'
 import ColumnManager from '@/components/transporteja/ColumnManager'
 import StickyScrollX from '@/components/transporteja/StickyScrollX'
-import FinancialKanban, { PAYMENT_STAGES } from '@/components/finance/FinancialKanban'
+import CommissionPaidStatus from '@/components/transporteja/CommissionPaidStatus'
 import {
   TAXES_PERCENT_CHOICES,
   formatBRL,
@@ -37,6 +36,7 @@ import {
   getRouteTaxesValue,
   getRouteNetFreightValue,
   getRouteDriverTotalValue,
+  getRouteCommissionValue,
   getRouteSeguroPercent,
   getRouteSeguroValue,
   normalizeTaxesPercent,
@@ -44,6 +44,7 @@ import {
   isValePedagioIncluso,
   calculateTaxesValue,
   calculateSeguroValue,
+  calculateCommissionValue,
   calculateNetFreightValue,
   SEGURO_PERCENT_DEFAULT,
 } from '@/lib/utils/freight-financials'
@@ -53,6 +54,24 @@ interface SellerInfo {
   name: string | null
   email: string
   role: string
+  commission_rate: number | null
+}
+
+function statusDisplay(status: Route['status']): { label: string; dot: string } {
+  switch (status) {
+    case 'inTransit':
+      return { label: 'Em trânsito', dot: 'bg-orange-500' }
+    case 'delivered':
+      return { label: 'Entregue', dot: 'bg-green-500' }
+    case 'pickedUp':
+      return { label: 'Coletado', dot: 'bg-gray-500' }
+    case 'pending':
+      return { label: 'Pendente', dot: 'bg-yellow-500' }
+    case 'cancelled':
+      return { label: 'Cancelado', dot: 'bg-red-500' }
+    default:
+      return { label: status, dot: 'bg-gray-500' }
+  }
 }
 
 function routeStatesShort(originState?: string | null, destState?: string | null): string {
@@ -86,13 +105,14 @@ const CF_DATA_COLUMNS: ColumnDef[] = [
   { key: 'tributos', label: 'Tributos' },
   { key: 'seguro', label: 'Seguro' },
   { key: 'liquido', label: 'Líquido' },
+  { key: 'comissao', label: 'Comissão' },
 ]
 const CF_LEFT_COLS = new Set(['frete', 'cliente', 'rota', 'coleta'])
 const CF_LABEL_BY_KEY = new Map(CF_DATA_COLUMNS.map((c) => [c.key, c.label]))
 
 export default function ControleFinanceiroPage() {
-  const { user: currentUser, loading: userLoading, refresh: refreshUser } = useCurrentUser()
-  const { routes, loading: routesLoading, error: routesError, loadRoutes, updateRoute } = useRoutes()
+  const { user: currentUser, loading: userLoading } = useCurrentUser()
+  const { routes, loading: routesLoading, updateRoute } = useRoutes()
 
   const [sellers, setSellers] = useState<SellerInfo[]>([])
   const [search, setSearch] = useState('')
@@ -102,9 +122,9 @@ export default function ControleFinanceiroPage() {
   const [customEnd, setCustomEnd] = useState('')
   const columnPrefs = useColumnPrefs(COLUMNS_STORAGE_KEY, CF_DATA_COLUMNS)
   const [showValues, setShowValues] = useState(true)
-  const [view] = useState<'kanban' | 'table'>('kanban')
   const [editingId, setEditingId] = useState<string | null>(null)
   const [savingId, setSavingId] = useState<string | null>(null)
+  const [commissionToggleId, setCommissionToggleId] = useState<string | null>(null)
   const [editFields, setEditFields] = useState({
     freightValue: '',
     nfValue: '',
@@ -142,14 +162,15 @@ export default function ControleFinanceiroPage() {
     })
   }
 
-  // Carrega vendedores para identificar o responsável de cada frete.
+  // Carrega vendedores (nome + alíquota de comissão) para resolver o responsável
+  // de cada frete e recalcular comissão ao editar. Só admin/financeiro acessam.
   useEffect(() => {
     if (!hasAccess) return
     let cancelled = false
     ;(async () => {
       const { data, error } = await supabase
         .from('users')
-        .select('id, name, email, role')
+        .select('id, name, email, role, commission_rate')
         .order('name', { ascending: true })
       if (cancelled || error) return
       setSellers((data as SellerInfo[]) || [])
@@ -226,6 +247,7 @@ export default function ControleFinanceiroPage() {
   const totals = useMemo(() => {
     return filteredRoutes.reduce(
       (acc, r) => {
+        const seller = r.created_by_user_id ? sellerById.get(r.created_by_user_id) : null
         acc.freight += r.freight_value ?? r.nf_value ?? 0
         acc.nf += r.nf_value ?? 0
         acc.cte += r.cte_value ?? 0
@@ -234,11 +256,12 @@ export default function ControleFinanceiroPage() {
         acc.taxes += getRouteTaxesValue(r)
         acc.seguro += getRouteSeguroValue(r)
         acc.net += getRouteNetFreightValue(r)
+        acc.commission += getRouteCommissionValue(r, seller?.commission_rate ?? null)
         return acc
       },
-      { freight: 0, nf: 0, cte: 0, pedagio: 0, driver: 0, taxes: 0, seguro: 0, net: 0 },
+      { freight: 0, nf: 0, cte: 0, pedagio: 0, driver: 0, taxes: 0, seguro: 0, net: 0, commission: 0 },
     )
-  }, [filteredRoutes])
+  }, [filteredRoutes, sellerById])
 
   const money = useCallback(
     (value: number | null | undefined): string => {
@@ -277,12 +300,15 @@ export default function ControleFinanceiroPage() {
       'Seguro',
       'Seguro %',
       'Líquido',
+      'Comissão',
+      'Comissão paga',
       'Status',
     ]
 
-    const statusLabel = (s: Route['status']) => routeStatusLabel(s)
+    const statusLabel = (s: Route['status']) => statusDisplay(s).label
 
     const lines = filteredRoutes.map((r) => {
+      const seller = r.created_by_user_id ? sellerById.get(r.created_by_user_id) : null
       const baseFreight = r.freight_value ?? r.nf_value
       return [
         r.freight_id > 0 ? r.freight_id : '',
@@ -302,6 +328,8 @@ export default function ControleFinanceiroPage() {
         num(getRouteSeguroValue(r)),
         getRouteSeguroPercent(r),
         num(getRouteNetFreightValue(r)),
+        num(getRouteCommissionValue(r, seller?.commission_rate ?? null)),
+        r.commission_paid ? 'Pago' : 'Pendente',
         statusLabel(r.status),
       ]
         .map(esc)
@@ -320,7 +348,7 @@ export default function ControleFinanceiroPage() {
     a.click()
     document.body.removeChild(a)
     URL.revokeObjectURL(url)
-  }, [filteredRoutes, sellerName, periodo])
+  }, [filteredRoutes, sellerById, sellerName, periodo])
 
   const startEdit = useCallback((route: Route) => {
     setEditingId(route.id)
@@ -367,6 +395,10 @@ export default function ControleFinanceiroPage() {
         const seguroValue = manualSeguro != null ? manualSeguro : calculateSeguroValue(nfValue, seguroPercent)
         const netFreightValue = calculateNetFreightValue(baseFreight, driverValue, taxesPercent,
           seguroValue, valePedagioValue, valePedagioIncluso, taxesValue)
+        const sellerRate = route.created_by_user_id
+          ? sellerById.get(route.created_by_user_id)?.commission_rate ?? null
+          : null
+        const commissionValue = calculateCommissionValue(netFreightValue, sellerRate)
 
         await updateRoute(route.id, {
           freight_value: freightValue,
@@ -380,6 +412,7 @@ export default function ControleFinanceiroPage() {
           seguro_percent: seguroPercent,
           seguro_value: seguroValue,
           net_freight_value: netFreightValue,
+          commission_value: commissionValue,
         })
         setEditingId(null)
       } catch (err) {
@@ -388,13 +421,23 @@ export default function ControleFinanceiroPage() {
         setSavingId(null)
       }
     },
-    [editFields, updateRoute, canManage],
+    [editFields, sellerById, updateRoute, canManage],
   )
 
-  const changePayment = useCallback(async (route: Route, field: 'payment_status' | 'driver_payment_status', value: typeof PAYMENT_STAGES[number]) => {
-    if (!canManage) throw new Error('Você não tem permissão para alterar pagamentos.')
-    await updateRoute(route.id, { [field]: value })
-  }, [canManage, updateRoute])
+  const handleToggleCommissionPaid = useCallback(
+    async (route: Route) => {
+      if (!canManage) return
+      setCommissionToggleId(route.id)
+      try {
+        await updateRoute(route.id, { commission_paid: !route.commission_paid })
+      } catch (err) {
+        alert(err instanceof Error ? err.message : 'Erro ao atualizar a comissão.')
+      } finally {
+        setCommissionToggleId(null)
+      }
+    },
+    [canManage, updateRoute],
+  )
 
   /** Conteúdo de uma célula por chave de coluna (exibição ou edição). */
   const renderCell = (
@@ -580,6 +623,26 @@ export default function ControleFinanceiroPage() {
         ) : (
           <span className="font-medium text-gray-900 dark:text-slate-100">{money(getRouteNetFreightValue(r))}</span>
         )
+      case 'comissao':
+        return editing ? (
+          <span className="text-gray-500 dark:text-slate-400">
+            {money(calculateCommissionValue(liveNet, seller?.commission_rate ?? null))}
+          </span>
+        ) : (
+          <>
+            <span className="text-gray-900 dark:text-slate-100">
+              {money(getRouteCommissionValue(r, seller?.commission_rate ?? null))}
+            </span>
+            <span className="block mt-1">
+              <CommissionPaidStatus
+                paid={r.commission_paid === true}
+                loading={commissionToggleId === r.id}
+                editable={canManage}
+                onToggle={() => void handleToggleCommissionPaid(r)}
+              />
+            </span>
+          </>
+        )
       default:
         return null
     }
@@ -595,7 +658,7 @@ export default function ControleFinanceiroPage() {
     return <BrandLoading message="Verificando permissões…" fullScreen={false} />
   }
 
-  if (!hasAccess) {
+  if (roleResolved && !hasAccess) {
     return (
       <div className="min-h-[60vh] flex items-center justify-center p-6">
         <div className="max-w-md w-full bg-white dark:bg-slate-900 rounded-2xl shadow-xl border border-gray-200 dark:border-slate-700 p-8 text-center">
@@ -604,9 +667,8 @@ export default function ControleFinanceiroPage() {
           </div>
           <h1 className="text-xl font-bold text-gray-900 dark:text-slate-100">Acesso restrito</h1>
           <p className="text-sm text-gray-600 dark:text-slate-400 mt-2 leading-relaxed">
-            {roleResolved ? 'O Controle Financeiro está disponível para Administrador, Financeiro e Fiscal.' : 'Não foi possível confirmar suas permissões. Tente novamente.'}
+            O Controle Financeiro está disponível apenas para administradores e o time financeiro.
           </p>
-          {!roleResolved && <button type="button" onClick={() => void refreshUser()} className="mt-4 text-sm font-semibold text-blue-600 underline">Tentar novamente</button>}
         </div>
       </div>
     )
@@ -616,7 +678,6 @@ export default function ControleFinanceiroPage() {
 
   return (
     <div className="max-w-[1500px] mx-auto space-y-6">
-      {routesError && <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">{routesError} <button type="button" onClick={() => void loadRoutes()} className="font-semibold underline">Tentar novamente</button></div>}
       {/* Cabeçalho */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
@@ -696,13 +757,13 @@ export default function ControleFinanceiroPage() {
             <Download className="w-4 h-4" aria-hidden />
             Exportar
           </button>
-          {view === 'table' && <ColumnManager
+          <ColumnManager
             orderedColumns={columnPrefs.orderedColumns}
             isVisible={columnPrefs.isVisible}
             onToggle={columnPrefs.toggle}
             onMove={columnPrefs.move}
             onReset={columnPrefs.reset}
-          />}
+          />
         </div>
       </div>
 
@@ -743,9 +804,33 @@ export default function ControleFinanceiroPage() {
         </div>
       )}
 
+      {/* Cards de totais */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-9 gap-3">
+        {[
+          { label: 'Frete', value: totals.freight },
+          { label: 'NF', value: totals.nf },
+          { label: 'CTE', value: totals.cte },
+          { label: 'Vale pedágio', value: totals.pedagio },
+          { label: 'Motorista', value: totals.driver },
+          { label: 'Tributos', value: totals.taxes },
+          { label: 'Seguro', value: totals.seguro },
+          { label: 'Líquido', value: totals.net },
+          { label: 'Comissão', value: totals.commission },
+        ].map((c) => (
+          <div
+            key={c.label}
+            className="rounded-2xl bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-600 p-3"
+          >
+            <p className="text-xs text-gray-500 dark:text-slate-300">{c.label}</p>
+            <p className="text-lg font-bold text-gray-900 dark:text-slate-100 mt-1 tabular-nums truncate">
+              {money(c.value)}
+            </p>
+          </div>
+        ))}
+      </div>
+
       {/* Tabela */}
-      {view === 'kanban' && <FinancialKanban routes={filteredRoutes} showValues={showValues} ownerName={sellerName} onChange={changePayment} />}
-      {view === 'table' && <div className="rounded-2xl border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-900">
+      <div className="rounded-2xl border border-gray-200 dark:border-slate-600 bg-white dark:bg-slate-900">
         <StickyScrollX>
           <table className="w-full text-sm">
             <thead className="bg-gray-50 dark:bg-slate-800 text-gray-600 dark:text-slate-200">
@@ -767,6 +852,7 @@ export default function ControleFinanceiroPage() {
                 const pct = getRouteTaxesPercent(r)
                 const baseFreight = r.freight_value ?? r.nf_value
                 const isEditing = editingId === r.id
+                const st = statusDisplay(r.status)
                 const ctx = { seller: seller ?? null, baseFreight, pct }
 
                 return (
@@ -812,8 +898,8 @@ export default function ControleFinanceiroPage() {
                       ) : (
                         <div className="flex items-center justify-center gap-2">
                           <div className="flex items-center gap-1.5">
-                            <span className={`w-2 h-2 rounded-full ${routeStatusDot(r.status)}`} aria-hidden />
-                            <span className="text-xs text-gray-500 dark:text-slate-300 whitespace-nowrap">{routeStatusLabel(r.status)}</span>
+                            <span className={`w-2 h-2 rounded-full ${st.dot}`} aria-hidden />
+                            <span className="text-xs text-gray-500 dark:text-slate-300 whitespace-nowrap">{st.label}</span>
                           </div>
                           <button
                             type="button"
@@ -849,7 +935,7 @@ export default function ControleFinanceiroPage() {
             </tbody>
           </table>
         </StickyScrollX>
-      </div>}
+      </div>
     </div>
   )
 }

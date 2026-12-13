@@ -1,7 +1,7 @@
 import { supabase } from '@/lib/supabase/client'
 import { PANEL_ROLES } from '@/lib/utils/roles'
 
-export type MonthlySalesGoal = { user_id: string; month: string; amount: number; net_amount: number | null; role?: string | null }
+export type MonthlySalesGoal = { user_id: string; month: string; amount: number; net_amount: number | null }
 export type GoalSeller = { id: string; name: string | null; email: string; role: string }
 
 export async function getMonthlySalesGoals(userId: string, month: string, admin: boolean) {
@@ -13,12 +13,7 @@ export async function getMonthlySalesGoals(userId: string, month: string, admin:
   ])
   if (goals.error) throw new Error('Não foi possível carregar as metas mensais. Tente atualizar o painel.')
   if (sellers.error) throw new Error('Não foi possível carregar os vendedores.')
-  const sellerRows = (sellers.data ?? []) as GoalSeller[]
-  const rolesByUserId = new Map(sellerRows.map(seller => [seller.id, seller.role]))
-  return {
-    goals: (goals.data ?? []).map(row => ({ ...row, role: rolesByUserId.get(row.user_id) ?? null })) as MonthlySalesGoal[],
-    sellers: sellerRows,
-  }
+  return { goals: (goals.data ?? []) as MonthlySalesGoal[], sellers: (sellers.data ?? []) as GoalSeller[] }
 }
 
 export async function saveMonthlySalesGoal(userId: string, month: string, amount: number, netAmount: number | null = null) {

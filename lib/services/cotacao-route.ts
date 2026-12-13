@@ -83,28 +83,6 @@ export interface OsrmRouteResult {
   coordinates?: [number, number][]
 }
 
-export function parseEnvFloat(name: string, fallback: number): number {
-  const value = process.env[name]
-  if (value == null || value === '') return fallback
-  const parsed = parseFloat(String(value).replace(',', '.'))
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback
-}
-
-/** Preço por litro configurável pela média semanal da ANP. */
-export function getDieselPrecoLitro(): number {
-  return parseEnvFloat('COTACAO_DIESEL_PRECO_LITRO', 6.35)
-}
-
-/** Rendimento de referência do veículo em quilômetros por litro. */
-export function getKmPorLitro(): number {
-  return parseEnvFloat('COTACAO_KM_POR_LITRO', 3.2)
-}
-
-/** Estimativa média de pedágio por quilômetro rodado. */
-export function getPedagioReaisPorKm(): number {
-  return parseEnvFloat('COTACAO_PEDAGIO_R_POR_KM', 0.11)
-}
-
 export async function osrmDrivingRoute(
   lon1: number,
   lat1: number,

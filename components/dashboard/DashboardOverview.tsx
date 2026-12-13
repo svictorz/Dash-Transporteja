@@ -2,27 +2,27 @@
 
 import { useId, useState, type ReactNode } from 'react'
 import Link from 'next/link'
-import { ArrowRight, CalendarDays, Eye, EyeOff, RefreshCw, Target, Truck } from 'lucide-react'
+import { ArrowDownRight, ArrowUpRight, ArrowRight, CalendarDays, Coins, Eye, EyeOff, RefreshCw, Ticket, Truck } from 'lucide-react'
 import type { Route } from '@/lib/services/routes'
-import { DASHBOARD_PERIODS, dashboardFreightValue, type DashboardCustomRange, type DashboardPeriod, type DashboardPoint, type buildDashboardMetrics } from '@/lib/utils/dashboard-metrics'
-import { formatBRL } from '@/lib/utils/freight-financials'
-import { monthlyGoalProgress } from '@/lib/utils/dashboard-metrics'
+import { DASHBOARD_PERIODS, dashboardFreightValue, dashboardVariation, type DashboardCustomRange, type DashboardPeriod, type DashboardPoint, type buildDashboardMetrics } from '@/lib/utils/dashboard-metrics'
+import { formatBRL, formatFreightShare, getRouteCommissionValue } from '@/lib/utils/freight-financials'
 import { formatDateDdMmYyyy } from '@/lib/utils/date-format'
-import { smoothChartPath } from '@/lib/utils/smooth-chart-path'
+import CommissionPaidStatus from '@/components/transporteja/CommissionPaidStatus'
+import { smoothChartPath } from '@/lib/utils/chart-path'
 
 type Metrics = ReturnType<typeof buildDashboardMetrics>
 const panel = 'rounded-2xl border border-slate-200/80 bg-white dark:border-slate-700 dark:bg-slate-900'
 const shortMoney = (value: number) => new Intl.NumberFormat('pt-BR', { notation: 'compact', maximumFractionDigits: 1 }).format(value)
-const goalColor = (percentage: number | null) => percentage !== null && percentage >= 80
-  ? 'text-emerald-600 dark:text-emerald-300'
-  : 'text-rose-600 dark:text-rose-300'
 
-function GoalMetric({ label, value, amount, showValues, small = false }: { label: string; value: number; amount: number | null; showValues: boolean; small?: boolean }) {
-  const progress = monthlyGoalProgress(value, amount)
-  const color = goalColor(progress.percentage)
-  return <div className="mt-2">
-    <div className="flex items-center justify-between gap-2"><span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">{label}</span><span className={`text-xs font-semibold tabular-nums ${color}`}>{progress.percentage === null ? 'Meta a definir' : `${progress.percentage.toLocaleString('pt-BR', { maximumFractionDigits: 1 })}%`}</span></div>
-    <p className={`${small ? 'mt-0.5 text-sm' : 'mt-1 text-2xl'} font-semibold tracking-tight tabular-nums ${color}`}>{showValues ? formatBRL(value) : 'R$ ••••••'}</p>
+function Change({ value, previous, enabled }: { value: number; previous: number; enabled: boolean }) {
+  if (!enabled) return <span className="text-xs text-slate-500 dark:text-slate-400">Todo o histórico</span>
+  const percentage = dashboardVariation(value, previous)
+  if (percentage === null) return <span className="text-xs text-slate-500 dark:text-slate-400">Sem base no período anterior</span>
+  const Icon = percentage < 0 ? ArrowDownRight : ArrowUpRight
+  return <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+    <span className={`inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 font-medium ${percentage < 0 ? 'bg-rose-50 text-rose-700 dark:bg-rose-500/10 dark:text-rose-300' : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300'}`}>
+      <Icon className="h-3 w-3" aria-hidden="true" />{Math.abs(percentage).toLocaleString('pt-BR', { maximumFractionDigits: 1 })}%
+    </span><span className="text-slate-500 dark:text-slate-400">vs. período anterior</span>
   </div>
 }
 
@@ -89,18 +89,18 @@ const statusStyles: Record<Route['status'], string> = {
   documentation: 'bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-300', cancelled: 'bg-rose-50 text-rose-700 dark:bg-rose-500/10 dark:text-rose-300',
 }
 
-export function DashboardOverview({ metrics, period, onPeriodChange, customRange, customDraft, customError, onCustomDraftChange, onApplyCustomRange, onRefresh, refreshing, goal, teamGoal, teamActual, personalGoal, personalActual, showValues, onToggleValues }: {
+export function DashboardOverview({ metrics, period, onPeriodChange, customRange, customDraft, customError, onCustomDraftChange, onApplyCustomRange, onRefresh, refreshing, goal, isAdmin, savingCommissionId, onToggleCommission, commissionRate, showValues, onToggleValues }: {
   metrics: Metrics; period: DashboardPeriod; onPeriodChange: (period: DashboardPeriod) => void; onRefresh: () => void; refreshing: boolean; goal: ReactNode;
-  teamGoal: { amount: number | null; netAmount: number | null }; teamActual: { revenue: number; netRevenue: number };
-  personalGoal: { amount: number | null; netAmount: number | null }; personalActual: { revenue: number; netRevenue: number };
+  isAdmin: boolean; savingCommissionId: string | null; onToggleCommission: (route: Route) => void;
+  commissionRate?: number | null;
   showValues: boolean; onToggleValues: () => void;
   customRange?: DashboardCustomRange; customDraft?: DashboardCustomRange; customError?: string | null;
   onCustomDraftChange?: (field: 'start' | 'end', value: string) => void; onApplyCustomRange?: () => void;
 }) {
-  const { current } = metrics
+  const { current, previous } = metrics
   const money = (value: number) => showValues ? formatBRL(value) : 'R$ ••••••'
   return <div className="mx-auto w-full max-w-[1600px] space-y-5 pb-4 text-slate-900 dark:text-slate-100">
-    <header className="flex flex-wrap items-center justify-between gap-4"><div><h1 className="text-2xl font-semibold tracking-tight">Dashboard</h1><p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Uma visão dos seus fretes e resultados.</p></div><div className="flex flex-wrap items-center gap-2"><button type="button" onClick={onToggleValues} aria-label={showValues ? 'Ocultar valores do Dashboard' : 'Mostrar valores do Dashboard'} title={showValues ? 'Ocultar valores do Dashboard' : 'Mostrar valores do Dashboard'} aria-pressed={!showValues} className={`${panel} flex items-center gap-2 px-3 py-2.5 text-xs font-medium text-slate-500 hover:text-blue-600`}>{showValues ? <Eye className="h-4 w-4" aria-hidden="true" /> : <EyeOff className="h-4 w-4" aria-hidden="true" />}<span className="hidden sm:inline">{showValues ? 'Ocultar valores' : 'Mostrar valores'}</span></button><label className={`${panel} flex items-center gap-2 px-3 py-2 text-xs`}><CalendarDays className="h-4 w-4 text-slate-400" aria-hidden="true" /><span className="sr-only">Período dos indicadores e faturamento</span><select value={period} onChange={event => onPeriodChange(event.target.value as DashboardPeriod)} style={{ colorScheme: 'light' }} className="max-w-[160px] bg-white font-medium text-slate-900 outline-none focus:ring-2 focus:ring-blue-500">{DASHBOARD_PERIODS.map(option => <option key={option.value} value={option.value} className="bg-white text-slate-900">{option.label}</option>)}</select></label><button type="button" onClick={onRefresh} disabled={refreshing} aria-label="Atualizar Dashboard" className={`${panel} p-2.5 text-slate-500 hover:text-blue-600 disabled:opacity-50`}><RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} aria-hidden="true" /></button></div></header>
+    <header className="flex flex-wrap items-center justify-between gap-4"><div><h1 className="text-2xl font-semibold tracking-tight">Dashboard</h1><p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Uma visão dos seus fretes e resultados.</p></div><div className="flex flex-wrap items-center gap-2"><button type="button" onClick={onToggleValues} aria-label={showValues ? 'Ocultar valores do Dashboard' : 'Mostrar valores do Dashboard'} title={showValues ? 'Ocultar valores do Dashboard' : 'Mostrar valores do Dashboard'} aria-pressed={!showValues} className={`${panel} flex items-center gap-2 px-3 py-2.5 text-xs font-medium text-slate-500 hover:text-blue-600`}>{showValues ? <Eye className="h-4 w-4" aria-hidden="true" /> : <EyeOff className="h-4 w-4" aria-hidden="true" />}<span className="hidden sm:inline">{showValues ? 'Ocultar valores' : 'Mostrar valores'}</span></button><label className={`${panel} flex items-center gap-2 px-3 py-2 text-xs`}><CalendarDays className="h-4 w-4 text-slate-400" aria-hidden="true" /><span className="sr-only">Período dos indicadores e faturamento</span><select value={period} onChange={event => onPeriodChange(event.target.value as DashboardPeriod)} className="max-w-[160px] bg-transparent font-medium outline-none focus:ring-2 focus:ring-blue-500 dark:bg-slate-900">{DASHBOARD_PERIODS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label><button type="button" onClick={onRefresh} disabled={refreshing} aria-label="Atualizar Dashboard" className={`${panel} p-2.5 text-slate-500 hover:text-blue-600 disabled:opacity-50`}><RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} aria-hidden="true" /></button></div></header>
     {period === 'custom' && customDraft && <div className={`${panel} flex flex-wrap items-end gap-3 p-3 sm:p-4`}>
       <label className="flex flex-col gap-1 text-xs text-slate-500 dark:text-slate-400">De<input type="date" aria-label="Data inicial do Dashboard" value={customDraft.start} onChange={event => onCustomDraftChange?.('start', event.target.value)} className="rounded-lg border border-slate-200 bg-transparent px-3 py-2 text-sm text-slate-900 outline-none focus:ring-2 focus:ring-blue-500 dark:border-slate-700 dark:text-slate-100" /></label>
       <label className="flex flex-col gap-1 text-xs text-slate-500 dark:text-slate-400">Até<input type="date" aria-label="Data final do Dashboard" value={customDraft.end} onChange={event => onCustomDraftChange?.('end', event.target.value)} className="rounded-lg border border-slate-200 bg-transparent px-3 py-2 text-sm text-slate-900 outline-none focus:ring-2 focus:ring-blue-500 dark:border-slate-700 dark:text-slate-100" /></label>
@@ -109,17 +109,17 @@ export function DashboardOverview({ metrics, period, onPeriodChange, customRange
     </div>}
     <div className="grid gap-4 md:grid-cols-3">
       {[
-        { label: 'Valor bruto', icon: Truck, actual: teamActual, target: teamGoal, showNet: true },
-        { label: 'Meta do time', icon: Target, actual: teamActual, target: teamGoal, showNet: false },
-        { label: 'Meta individual', icon: Target, actual: personalActual, target: personalGoal, showNet: false },
-      ].map(item => <section key={item.label} className={`${panel} p-5 sm:p-6`}><div className="flex items-center justify-between gap-2"><h2 className="text-xs font-medium text-slate-500 dark:text-slate-400">{item.label}</h2><item.icon className="h-4 w-4 text-blue-500" aria-hidden="true" /></div>{showValues ? <><GoalMetric label={item.showNet ? 'Meta do time' : 'Atingido'} value={item.actual.revenue} amount={item.target.amount} showValues={showValues} />{item.showNet ? <div className="mt-2 border-t border-slate-100 pt-2 dark:border-slate-800"><GoalMetric label="Valor líquido" value={item.actual.netRevenue} amount={item.target.netAmount} showValues={showValues} small /></div> : null}</> : <p className="mt-5 text-xs text-slate-500 dark:text-slate-400">Valores ocultos</p>}</section>)}
+        { label: 'Valor total dos fretes', value: current.freight, prev: previous.freight, icon: Truck, share: null },
+        { label: 'Valor total de comissões', value: current.commissions, prev: previous.commissions, icon: Coins, share: formatFreightShare(current.commissions, current.freight) },
+        { label: 'Ticket médio', value: current.ticket, prev: previous.ticket, icon: Ticket, share: null },
+      ].map(item => <section key={item.label} className={`${panel} p-5 sm:p-6`}><div className="flex items-center justify-between gap-2"><h2 className="text-xs font-medium text-slate-500 dark:text-slate-400">{item.label}</h2><item.icon className="h-4 w-4 text-blue-500" aria-hidden="true" /></div><div className="my-3 flex flex-wrap items-baseline gap-x-2 gap-y-1"><strong className="text-[clamp(1.25rem,2vw,1.875rem)] font-semibold tracking-tight tabular-nums">{money(item.value)}</strong>{showValues && item.share && <span className="text-xs text-slate-500 dark:text-slate-400" title="Participação no valor total dos fretes">{item.share} do total</span>}</div>{showValues ? <Change value={item.value} previous={item.prev} enabled={period !== 'all'} /> : <span className="text-xs text-slate-500 dark:text-slate-400">Valores ocultos</span>}</section>)}
     </div>
     <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
       <div className="contents xl:block xl:min-w-0 xl:space-y-5">
         <section className={`${panel} p-5 sm:p-6`}><div className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="text-sm font-semibold">Evolução do faturamento</h2><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Data de coleta · na ausência, data de entrega</p></div><span className="rounded-lg bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 dark:bg-blue-500/10 dark:text-blue-300">{current.count} frete{current.count !== 1 ? 's' : ''}</span></div>{showValues ? <RevenueChart points={metrics.series} monthly={metrics.monthly} /> : <div className="flex h-[250px] items-center justify-center text-sm text-slate-500 dark:text-slate-400">Valores do gráfico ocultos</div>}
         </section>
         <section className={`${panel} order-2 overflow-hidden xl:order-none`}><div className="flex flex-wrap items-center justify-between gap-3 p-5 sm:p-6"><div><h2 className="text-sm font-semibold">Seus últimos fretes</h2><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Os 7 cadastros mais recentes · todos os períodos</p></div><Link href="/rotas" className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:underline dark:text-blue-400">Ver todos<ArrowRight className="h-3.5 w-3.5" aria-hidden="true" /></Link></div>
-          {metrics.recent.length === 0 ? <div className="px-6 pb-8 pt-3 text-center text-sm text-slate-500 dark:text-slate-400">Você ainda não cadastrou fretes.</div> : <div className="overflow-x-auto touch-auto"><table className="w-full min-w-[800px] table-fixed text-left text-xs"><caption className="sr-only">Últimos sete fretes cadastrados por você</caption><colgroup><col className="w-[92px]" /><col className="w-[160px]" /><col className="w-[32%]" /><col className="w-[16%]" /><col className="w-[14%]" /></colgroup><thead className="border-y border-slate-100 bg-slate-50/70 text-[10px] uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:bg-slate-800/40 dark:text-slate-400"><tr>{['Frete', 'Cliente', 'Rota', 'Valor', 'Status'].map(label => <th key={label} className="whitespace-nowrap px-4 py-3 font-medium">{label}</th>)}</tr></thead><tbody className="divide-y divide-slate-100 dark:divide-slate-800">{metrics.recent.map(route => <tr key={route.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40"><td className="whitespace-nowrap px-4 py-4"><Link href="/rotas" className="font-semibold hover:text-blue-600">#{route.freight_id}</Link><span className="mt-1 block text-[10px] text-slate-400">{formatDateDdMmYyyy(route.created_at)}</span></td><td className="overflow-hidden px-4 py-4">
+          {metrics.recent.length === 0 ? <div className="px-6 pb-8 pt-3 text-center text-sm text-slate-500 dark:text-slate-400">Você ainda não cadastrou fretes.</div> : <div className="overflow-x-auto touch-auto"><table className="w-full min-w-[960px] table-fixed text-left text-xs"><caption className="sr-only">Últimos sete fretes cadastrados por você</caption><colgroup><col className="w-[92px]" /><col className="w-[160px]" /><col className="w-[32%]" /><col className="w-[16%]" /><col className="w-[14%]" /><col /></colgroup><thead className="border-y border-slate-100 bg-slate-50/70 text-[10px] uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:bg-slate-800/40 dark:text-slate-400"><tr>{['Frete', 'Cliente', 'Rota', 'Valor', 'Status', 'Comissão'].map(label => <th key={label} className="whitespace-nowrap px-4 py-3 font-medium">{label}</th>)}</tr></thead><tbody className="divide-y divide-slate-100 dark:divide-slate-800">{metrics.recent.map(route => <tr key={route.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40"><td className="whitespace-nowrap px-4 py-4"><Link href="/rotas" className="font-semibold hover:text-blue-600">#{route.freight_id}</Link><span className="mt-1 block text-[10px] text-slate-400">{formatDateDdMmYyyy(route.created_at)}</span></td><td className="overflow-hidden px-4 py-4">
   <span className="block truncate font-medium" title={route.company_name ?? undefined}>{route.company_name?.trim() || 'Não informado'}</span>
 </td>
 <td className="px-4 py-4 font-medium leading-5">
@@ -128,9 +128,9 @@ export function DashboardOverview({ metrics, period, onPeriodChange, customRange
     <span className="text-slate-400" aria-hidden="true">→</span>
     <span>{route.destination?.trim() || 'Destino não informado'}{route.destination_state?.trim() ? `/${route.destination_state.trim()}` : ''}</span>
   </div>
-</td><td className="whitespace-nowrap px-4 py-4 font-medium tabular-nums">{money(dashboardFreightValue(route))}</td><td className="whitespace-nowrap px-4 py-4"><span className={`rounded-md px-2 py-1 text-[10px] ${statusStyles[route.status]}`}>{statusLabels[route.status] ?? route.status}</span></td></tr>)}</tbody></table></div>}
+</td><td className="whitespace-nowrap px-4 py-4 font-medium tabular-nums">{money(dashboardFreightValue(route))}</td><td className="whitespace-nowrap px-4 py-4"><span className={`rounded-md px-2 py-1 text-[10px] ${statusStyles[route.status]}`}>{statusLabels[route.status] ?? route.status}</span></td><td className="px-4 py-4"><div className="flex flex-col items-start gap-1"><span className="whitespace-nowrap font-medium tabular-nums">{money(getRouteCommissionValue(route, commissionRate))}</span><CommissionPaidStatus paid={route.commission_paid === true} loading={savingCommissionId === route.id} editable={isAdmin} onToggle={() => onToggleCommission(route)} /></div></td></tr>)}</tbody></table></div>}
         </section>
-      </div><aside className="grid min-w-0 gap-5 sm:grid-cols-2 xl:grid-cols-1">{goal}<FreightActivity points={metrics.activity} monthly={metrics.activityMonthly} /></aside>
+      </div><aside className="grid min-w-0 gap-5 sm:grid-cols-2 xl:grid-cols-1"><FreightActivity points={metrics.activity} monthly={metrics.activityMonthly} />{goal}</aside>
     </div>
   </div>
 }

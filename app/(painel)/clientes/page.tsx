@@ -2,9 +2,8 @@
 
 import { useState, useEffect, useMemo } from 'react'
 import { motion } from 'framer-motion'
-import Link from 'next/link'
 import FadeIn from '@/components/animations/FadeIn'
-import { Users, Plus, Search, Mail, Phone, MapPin, Building2, X, Edit, Trash2, Loader2, AlertCircle, BarChart3 } from 'lucide-react'
+import { Users, Plus, Search, Mail, Phone, MapPin, Building2, X, Edit, Trash2, Loader2, AlertCircle } from 'lucide-react'
 import { useClients } from '@/lib/hooks/useClients'
 import { Client } from '@/lib/services/clients'
 import { validateName, validatePhone, validateEmail, validateCNPJ, validateCompanyName } from '@/lib/utils/validation'
@@ -338,15 +337,13 @@ export default function ClientesPage() {
     <div className="space-y-6">
       {/* Header */}
       <FadeIn delay={0.1}>
-        <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
             <h1 className="text-3xl font-bold text-gray-900 dark:text-slate-100">Clientes</h1>
             <span className="px-3 py-1.5 bg-gray-100 dark:bg-slate-800 text-gray-700 dark:text-slate-200 rounded-lg text-sm font-medium">
               {filteredClients.length}
             </span>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-          <Link href="/clientes/relatorio" className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"><BarChart3 className="h-4 w-4" /> Relatório</Link>
           {canCreate && (
             <motion.button
               whileHover={{ scale: 1.05 }}
@@ -358,7 +355,6 @@ export default function ClientesPage() {
               Adicionar Cliente
             </motion.button>
           )}
-          </div>
         </div>
       </FadeIn>
 
@@ -496,7 +492,6 @@ export default function ClientesPage() {
                       </td>
                       <td className="px-6 py-4 whitespace-nowrap">
                         <div className="flex items-center gap-2">
-                          <Link href={`/clientes/relatorio?cliente=${encodeURIComponent(client.id)}`} className="rounded-lg p-1.5 text-slate-600 transition-colors hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800" title={`Relatório de ${client.company_name}`} aria-label={`Relatório de ${client.company_name}`}><BarChart3 className="h-4 w-4" /></Link>
                           <button
                             onClick={() => handleOpenModal(client)}
                             className="p-1.5 text-blue-600 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-500/20 rounded-lg transition-colors"

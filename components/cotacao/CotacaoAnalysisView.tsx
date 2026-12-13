@@ -75,12 +75,11 @@ export default function CotacaoAnalysisView({
   const [nfInput, setNfInput] = useState(draft.valorNota == null ? '' : String(draft.valorNota))
   const [nfInvalid, setNfInvalid] = useState(false)
   useEffect(() => { setNfInput(draft.valorNota == null ? '' : String(draft.valorNota)); setNfInvalid(false) }, [draft.valorNota])
-  const fractionalMinimum = analysis && Number(analysis.snapshot?.distance_km) > 0 && Number(analysis.snapshot?.distance_km) <= 300 ? Math.round(Number(analysis.snapshot?.draft?.cubagemM3) * 35000) / 100 : 1500
-  const prices = analysis ? { fracionado: Number(analysis.result.fracionado.total) >= fractionalMinimum ? analysis.result.fracionado.total ?? undefined : undefined, dedicado: Number(analysis.result.dedicado.total) >= 1500 ? analysis.result.dedicado.total ?? undefined : undefined } : undefined
+  const prices = analysis ? { fracionado: Number(analysis.result.fracionado.total) >= 1500 ? analysis.result.fracionado.total ?? undefined : undefined, dedicado: Number(analysis.result.dedicado.total) >= 1500 ? analysis.result.dedicado.total ?? undefined : undefined } : undefined
   const pdfAmounts = { fracionado: parseCotacaoPdfPrice(pdfPriceInputs.fracionado), dedicado: parseCotacaoPdfPrice(pdfPriceInputs.dedicado) }
   const canPrintPdf = (kind: 'fracionado' | 'dedicado') => {
     const amount = pdfAmounts[kind]
-    return Boolean(analysis && prices?.[kind] && amount !== null && amount >= (kind === 'fracionado' ? fractionalMinimum : Math.max(1500, Number(analysis.result[kind].minimum) || 1500)))
+    return Boolean(analysis && prices?.[kind] && amount !== null && amount >= Math.max(1500, Number(analysis.result[kind].minimum) || 1500))
   }
   const priceStyle = messageStyle === 'Apresentação de valores' || messageStyle.startsWith('Proposta ')
   const selectedStyle = priceStyle && (!analysis || ((messageStyle === 'Proposta fracionado' || messageStyle === 'Apresentação de valores') && prices?.fracionado == null) || (messageStyle === 'Proposta dedicado' && prices?.dedicado == null)) ? 'Abordagem inicial' : messageStyle
@@ -138,7 +137,7 @@ export default function CotacaoAnalysisView({
         <label className={label}>Peso (kg)<input className={input} type="number" min="0" step="any" value={draft.pesoKg ?? ''} onChange={event => onFieldChange('pesoKg', event.target.value === '' ? null : Number(event.target.value))} placeholder="Ex.: 3585" /></label>
         <label className={label}>Cubagem (m³) (Obrigatório)<input id="cotacao-cubagem" className={input} type="number" min="0.01" step="any" required value={draft.cubagemM3 ?? ''} onChange={event => onFieldChange('cubagemM3', event.target.value === '' ? null : Number(event.target.value))} placeholder="Ex.: 2,81" /></label>
         <label className={label}>Quantidade<input className={input} type="number" min="0" value={draft.quantidade ?? ''} onChange={event => onFieldChange('quantidade', event.target.value === '' ? null : Number(event.target.value))} placeholder="Ex.: 172" /></label>
-        <label className={label}>Comprimento da maior peça (m) (opcional)<input className={input} type="number" min="0" step="any" value={draft.linearMeters ?? ''} onChange={event => onFieldChange('linearMeters', event.target.value === '' ? null : Number(event.target.value))} placeholder="Ex.: 6" /><span className="mt-1 block text-xs text-slate-500">Use a medida da peça mais comprida. O cálculo compara esse comprimento com o espaço útil do Truck.</span></label>
+        <label className={label}>Metros lineares (opcional)<input className={input} type="number" min="0" step="any" value={draft.linearMeters ?? ''} onChange={event => onFieldChange('linearMeters', event.target.value === '' ? null : Number(event.target.value))} placeholder="Ex.: 2,4" /></label>
         <label className={`${label} sm:col-span-2`}>Observações<textarea className={`${input} min-h-20`} value={draft.observacoes} onChange={event => onFieldChange('observacoes', event.target.value)} placeholder="Ex.: tipo da carga, medidas e instruções de coleta" /></label>
         <label className={label}>Valor NF (R$)<input className={input} type="text" inputMode="decimal" aria-invalid={nfInvalid} value={nfInput} onChange={event => { setNfInput(event.target.value); setNfInvalid(false) }} onBlur={() => { const parsed = nfInput.trim() ? parseCotacaoNumber(nfInput) : null; setNfInvalid(Boolean(nfInput.trim()) && parsed === null); onFieldChange('valorNota', parsed) }} placeholder="Ex.: 17.900,00 ou 17900.00" />{nfInvalid && <span className="text-rose-600">Informe um valor de nota válido.</span>}</label>
       </div>
@@ -241,12 +240,10 @@ export default function CotacaoAnalysisView({
               const driverCeiling = item.total != null && Number.isFinite(driverMaxPercent) && driverMaxPercent >= 0 ? item.total * driverMaxPercent / 100 : null
               const isFractional = kind === 'fracionado'
               const fractionalOcc = isFractional && analysis?.snapshot ? Number((analysis.snapshot as { fractional_internal?: { ocupacao_aplicada?: unknown } }).fractional_internal?.ocupacao_aplicada) : Number.NaN
-              const linearOcc = isFractional && analysis?.snapshot ? Number((analysis.snapshot as { fractional_internal?: { ocupacao_linear?: unknown } }).fractional_internal?.ocupacao_linear) : Number.NaN
               return <article key={kind} className={`rounded-xl border border-slate-200 border-l-4 p-3.5 dark:border-slate-700 dark:bg-slate-900 ${isFractional ? 'border-l-blue-500 bg-blue-50/40 dark:border-l-blue-400' : 'border-l-violet-500 bg-violet-50/40 dark:border-l-violet-400'}`}>
                 <h3 className={`mb-3 border-b border-slate-200 pb-2 text-center text-sm font-bold uppercase dark:border-slate-700 ${isFractional ? 'text-blue-800 dark:text-blue-200' : 'text-violet-800 dark:text-violet-200'}`}>{isFractional ? '📦' : '🚚'} {kind}</h3>
                 {isFractional && <p className="mb-2 text-center text-[11px] text-slate-500 dark:text-slate-400">Veículo de referência: Truck</p>}
                 {isFractional && Number.isFinite(fractionalOcc) && fractionalOcc > 0 && <p className="mb-2 text-center text-[11px] font-medium text-blue-600 dark:text-blue-300">Ocupação: {(fractionalOcc * 100).toFixed(1)}% do Truck</p>}
-                {isFractional && Number.isFinite(linearOcc) && linearOcc > 0 && <p className="mb-2 text-center text-[11px] text-slate-600 dark:text-slate-300">Maior peça: {(linearOcc * 100).toFixed(1)}% do comprimento útil do Truck</p>}
                 <dl className="space-y-1.5 text-xs text-slate-600 dark:text-slate-300">
                   <div className="flex justify-between gap-2 rounded-md bg-slate-100/80 px-2 py-1 dark:bg-slate-800"><dt>Custo base (veículo)</dt><dd className="font-semibold">{item.floor == null ? '—' : brl(item.floor)}</dd></div>
                   <div className="flex justify-between gap-2 rounded-md bg-indigo-50 px-2 py-1 dark:bg-indigo-500/10"><dt>Tributos{Number.isFinite(taxPercent) ? ` (${taxPercent.toLocaleString('pt-BR')}%)` : ''}</dt><dd className="font-semibold">{item.taxes == null ? '—' : brl(item.taxes)}</dd></div>
@@ -272,7 +269,7 @@ export default function CotacaoAnalysisView({
               </article>
             })}
           </div>
-          {(Number(analysis.result.fracionado.total) > 0 && Number(analysis.result.fracionado.total) < fractionalMinimum || Number(analysis.result.dedicado.total) > 0 && Number(analysis.result.dedicado.total) < 1500) &&
+          {(Number(analysis.result.fracionado.total) > 0 && Number(analysis.result.fracionado.total) < 1500 || Number(analysis.result.dedicado.total) > 0 && Number(analysis.result.dedicado.total) < 1500) &&
             <p className="mt-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-500/10 dark:text-amber-200">Esta análise anterior contém valor abaixo do mínimo atual de R$ 1.500. Analise a proposta novamente para gerar PDF ou enviar o preço.</p>}
         </> : <div className="rounded-xl border border-[#e1e8f1] p-[18px] dark:border-slate-700">
           <h3 className="text-lg font-bold text-[#526c88] dark:text-slate-200">Pronto para analisar</h3>

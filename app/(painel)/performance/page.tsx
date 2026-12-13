@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react'
 import type { ReactNode } from 'react'
@@ -47,6 +48,7 @@ import {
 import {
   SEGURO_PERCENT_CHOICES,
   TAXES_PERCENT_CHOICES,
+  calculateCommissionValue,
   calculateNetFreightValue,
   calculateSeguroValue,
   calculateTaxesValue,
@@ -65,27 +67,27 @@ import { getWhatsAppWebUrl } from '@/lib/utils/whatsapp'
 import { useColumnPrefs, type ColumnDef } from '@/lib/hooks/useColumnPrefs'
 import ColumnManager from '@/components/transporteja/ColumnManager'
 import StickyScrollX from '@/components/transporteja/StickyScrollX'
+import CommissionPaidStatus from '@/components/transporteja/CommissionPaidStatus'
 import { createFreightDocumentService, type FreightDocument } from '@/lib/services/freight-documents'
 import FreightDocumentGallery from '@/components/transporteja/FreightDocumentGallery'
 import { PerformanceCharts } from '@/components/performance/PerformanceCharts'
-import { useRoutes } from '@/lib/hooks/useRoutes'
-import { notifyRoutesChanged } from '@/lib/utils/route-change-events'
 
 /** Colunas da "Lista de fretes" (a coluna Detalhes fica fora do organizador). */
 const PERF_LIST_COLUMNS: ColumnDef[] = [
   { key: 'idFrete', label: 'ID do Frete', locked: true },
+  { key: 'pgtoComissao', label: 'Pgto. comissão' },
   { key: 'cliente', label: 'Cliente' },
   { key: 'rota', label: 'Rota' },
   { key: 'vendedor', label: 'Vendedor' },
   { key: 'status', label: 'Status' },
   { key: 'frete', label: 'Frete' },
+  { key: 'comissao', label: 'Comissão' },
   { key: 'data', label: 'Data' },
 ]
 const PERF_LABEL_BY_KEY = new Map(PERF_LIST_COLUMNS.map((c) => [c.key, c.label]))
 const PERF_LIST_COLUMNS_STORAGE_KEY = 'performance:listColumns'
 
 type Periodo = 'tudo' | 'essaSemana' | 'mesAtual' | '30d' | 'mesPassado' | 'custom'
-type PerformanceDashboard = 'highPerformance' | 'commercial' | 'all'
 type UserRole = 'admin' | 'comercial' | 'financeiro' | 'fiscal' | 'supervisor' | 'operacional' | 'driver' | 'operator' | null
 type DocumentKey = 'freteDocs'
 type RouteDocument = FreightDocument
@@ -93,12 +95,6 @@ type RouteStatus = Route['status']
 type PaymentStatusFilter = 'all' | 'Pendente' | '50%' | '70%' | '100%'
 
 const PAYMENT_STATUS_FILTER_OPTIONS = ['Pendente', '50%', '70%', '100%'] as const
-
-function driverPaymentStatus(route: Route): string {
-  const visible = route.driver_payment_type?.trim()
-  if (visible && (PAYMENT_STATUS_FILTER_OPTIONS as readonly string[]).includes(visible)) return visible
-  return route.driver_payment_status?.trim() || visible || ''
-}
 
 function paymentStatusFilterValue(status?: string | null): Exclude<PaymentStatusFilter, 'all'> {
   const normalized = status?.trim()
@@ -116,8 +112,17 @@ function paymentStatusFilterValue(status?: string | null): Exclude<PaymentStatus
   }
 }
 
+// O seletor visível em Rotas gravava em driver_payment_type. Registros antigos
+// podem ter driver_payment_status desatualizado; o valor exibido prevalece.
+function driverPaymentStatus(route: Route): string {
+  const visible = route.driver_payment_type?.trim()
+  if (visible && (PAYMENT_STATUS_FILTER_OPTIONS as readonly string[]).includes(visible)) return visible
+  return route.driver_payment_status?.trim() || visible || ''
+}
+
 const PERF_ROUTE_STATUS_OPTIONS: RouteStatus[] = [
-  'pending',  'pickedUp',
+  'pending',
+  'pickedUp',
   'inTransit',
   'delivered',
   'documentation',
@@ -129,8 +134,7 @@ interface ComercialUser {
   name: string | null
   email: string
   role: string
-  high_performance: boolean
-  performance_leader: boolean
+  commission_rate: number | null
 }
 
 interface UserPerfAgg {
@@ -146,6 +150,7 @@ interface UserPerfAgg {
   totalDriverValue: number
   totalTaxesValue: number
   totalNetFreightValue: number
+  totalCommissionValue: number
   totalKm: number
 }
 
@@ -154,7 +159,7 @@ function formatNumber(value: number): string {
 }
 
 const MONEY_FIELD_STORAGE_KEY = 'performance:visibleMoneyFields'
-const MONEY_FIELD_KEYS = ['freight', 'driver', 'taxes', 'netFreight', 'nfTable'] as const
+const MONEY_FIELD_KEYS = ['freight', 'cancelledFreight', 'driver', 'taxes', 'netFreight', 'commission', 'nfTable'] as const
 type MoneyFieldKey = (typeof MONEY_FIELD_KEYS)[number]
 
 const EMPTY_DOCUMENTS: Record<DocumentKey, RouteDocument[]> = { freteDocs: [] }
@@ -162,9 +167,11 @@ const freightDocuments = createFreightDocumentService(supabase.storage.from('che
 
 const ALL_MONEY_VISIBLE: Record<MoneyFieldKey, boolean> = {
   freight: true,
+  cancelledFreight: true,
   driver: true,
   taxes: true,
   netFreight: true,
+  commission: true,
   nfTable: true,
 }
 
@@ -227,6 +234,7 @@ function MoneyValueRow({
     </div>
   )
 }
+
 function toNumberOrNull(v: unknown): number | null {
   if (v == null) return null
   if (typeof v === 'number' && !Number.isNaN(v)) return v
@@ -326,7 +334,8 @@ function nullableStr(v: unknown): string | null {
 
 function normalizeRouteFromApi(r: Record<string, unknown>): Route {
   const statusRaw = r.status
-  const status: Route['status'] =    statusRaw === 'inTransit' ||
+  const status: Route['status'] =
+    statusRaw === 'inTransit' ||
     statusRaw === 'pickedUp' ||
     statusRaw === 'delivered' ||
     statusRaw === 'documentation' ||
@@ -380,6 +389,8 @@ function normalizeRouteFromApi(r: Record<string, unknown>): Route {
     })(),
     seguro_value: toNumberOrNull(r.seguro_value),
     net_freight_value: toNumberOrNull(r.net_freight_value),
+    commission_value: toNumberOrNull(r.commission_value),
+    commission_paid: r.commission_paid === true,
     payment_status: nullableStr(r.payment_status),
     payment_type: nullableStr(r.payment_type),
     driver_payment_status: nullableStr(r.driver_payment_status),
@@ -470,9 +481,7 @@ function moneyOrHidden(v: number | null | undefined, visible: boolean): string {
 
 export default function PerformancePage() {
   const selectOptionClass = 'bg-white text-slate-900 dark:bg-slate-900 dark:text-slate-100'
-  const { routes: syncedRoutes, loading: routesLoading, error: routesError } = useRoutes()
-  const [profileLoading, setLoading] = useState(true)
-  const loading = profileLoading || routesLoading
+  const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [role, setRole] = useState<UserRole>(null)
   const [currentUserId, setCurrentUserId] = useState<string | null>(null)
@@ -483,30 +492,18 @@ export default function PerformancePage() {
   const [rows, setRows] = useState<Route[]>([])
   const [comerciais, setComerciais] = useState<ComercialUser[]>([])
   const [selectedComercial, setSelectedComercial] = useState<'all' | string>('all')
-  const [performanceDashboard, setPerformanceDashboard] = useState<PerformanceDashboard>('commercial')
   const [commercialSummaryExpanded, setCommercialSummaryExpanded] = useState(true)
   const [clientPaymentStatusFilter, setClientPaymentStatusFilter] = useState<PaymentStatusFilter>('all')
   const [freightStatusFilter, setFreightStatusFilter] = useState<'all' | RouteStatus>('all')
   const [driverPaymentStatusFilter, setDriverPaymentStatusFilter] = useState<PaymentStatusFilter>('all')
   const [didInitSelectedComercial, setDidInitSelectedComercial] = useState(false)
+  const [routesRefreshVersion, setRoutesRefreshVersion] = useState(0)
+  const hasLoadedRoutesRef = useRef(false)
   const [visibleMoney, setVisibleMoney] = useState<Record<MoneyFieldKey, boolean>>(ALL_MONEY_VISIBLE)
   const [selectedPerfRoute, setSelectedPerfRoute] = useState<Route | null>(null)
-  useEffect(() => {
-    setRows(syncedRoutes.map(route => normalizeRouteFromApi(route as unknown as Record<string, unknown>)))
-  }, [syncedRoutes])
   const [perfOriginCep, setPerfOriginCep] = useState('')
   const [perfDestinationCep, setPerfDestinationCep] = useState('')
   const [activePerfBlock, setActivePerfBlock] = useState<PerfEditBlockId | null>(null)
-  useEffect(() => {
-    if (activePerfBlock) return
-    setSelectedPerfRoute(current => {
-      if (!current) return null
-      const latest = syncedRoutes.find(route => route.id === current.id)
-      if (!latest) return null
-      if (current.updated_at && latest.updated_at && new Date(latest.updated_at) < new Date(current.updated_at)) return current
-      return normalizeRouteFromApi(latest as unknown as Record<string, unknown>)
-    })
-  }, [syncedRoutes, activePerfBlock])
   const [searchingPerfCompany, setSearchingPerfCompany] = useState(false)
   const [perfCompanyLookupMessage, setPerfCompanyLookupMessage] = useState('')
   const [selectedPhoto, setSelectedPhoto] = useState<string | null>(null)
@@ -561,6 +558,7 @@ export default function PerformancePage() {
     vehicle: '',
     plate: '',
   })
+  const [commissionToggleRouteId, setCommissionToggleRouteId] = useState<string | null>(null)
   const listColumns = useColumnPrefs(PERF_LIST_COLUMNS_STORAGE_KEY, PERF_LIST_COLUMNS)
 
   useEffect(() => {
@@ -668,11 +666,25 @@ export default function PerformancePage() {
   }, [selectedPerfRoute, documentsRetry])
 
   useEffect(() => {
+    const refreshIfVisible = () => {
+      if (document.visibilityState === 'visible') setRoutesRefreshVersion((version) => version + 1)
+    }
+    window.addEventListener('focus', refreshIfVisible)
+    document.addEventListener('visibilitychange', refreshIfVisible)
+    const interval = window.setInterval(refreshIfVisible, 30_000)
+    return () => {
+      window.removeEventListener('focus', refreshIfVisible)
+      document.removeEventListener('visibilitychange', refreshIfVisible)
+      window.clearInterval(interval)
+    }
+  }, [])
+
+  useEffect(() => {
     let cancelled = false
 
     async function load() {
       try {
-        setLoading(true)
+        if (!hasLoadedRoutesRef.current) setLoading(true)
         setError(null)
 
         const {
@@ -700,7 +712,6 @@ export default function PerformancePage() {
         const sessionEmail = session.user.email ?? ''
         const userRole = (!meError && me?.role ? (me.role as UserRole) : null) ?? null
         setRole(userRole)
-        setPerformanceDashboard(userRole === 'admin' || userRole === 'supervisor' || userRole === 'operacional' ? 'commercial' : 'all')
         setCurrentUserName(me?.name || me?.email || sessionEmail || 'Usuário')
 
         const canViewGlobalPerformance = isGlobalPerformanceViewer(userRole)
@@ -713,36 +724,42 @@ export default function PerformancePage() {
           setDidInitSelectedComercial(true)
         }
 
+        const routesQuery = supabase
+          .from('routes')
+          .select('*')
+          .order('pickup_date', { ascending: false })
+
         // Para admins/financeiro/fiscal carregamos TODOS os usuários (não só comerciais),
         // para conseguir resolver o nome do vendedor mesmo quando o frete foi criado
         // por outro perfil (admin, etc.). O dropdown de filtro continua focado em
         // vendedores (comercial/operator) porque é o caso de uso principal.
         const usersQuery = canViewGlobalPerformance
-          ? (async (): Promise<{ data: ComercialUser[] | null; error: { message: string } | null }> => {
-              const withFlags = await supabase
-                .from('users')
-                .select('id, name, email, role, high_performance, performance_leader')
-                .order('name', { ascending: true })
-              if (!withFlags.error || (withFlags.error.code !== '42703' && !/high_performance|performance_leader/i.test(withFlags.error.message))) {
-                return { data: withFlags.data as ComercialUser[] | null, error: withFlags.error }
-              }
-
-              // Permite testar os dados de demonstração localmente antes da migration.
-              const legacy = await supabase
-                .from('users')
-                .select('id, name, email, role')
-                .order('name', { ascending: true })
-              return {
-                data: legacy.data?.map((user) => ({ ...user, high_performance: false, performance_leader: false })) as ComercialUser[] | null,
-                error: legacy.error,
-              }
-            })()
+          ? supabase
+              .from('users')
+              .select('id, name, email, role, commission_rate')
+              .order('name', { ascending: true })
           : Promise.resolve({ data: [], error: null } as { data: ComercialUser[]; error: null })
 
-        const usersRes = await usersQuery
+        const [routesRes, usersRes] = await Promise.all([routesQuery, usersQuery])
+
+        if (routesRes.error) throw new Error(routesRes.error.message)
         if (usersRes.error) throw new Error(usersRes.error.message)
+
+        const rawRows = (routesRes.data as Record<string, unknown>[] | null) || []
+
+        const normalizedRows: Route[] = rawRows.map((r) => normalizeRouteFromApi(r))
+
+        /**
+         * Admin: todos os fretes do período (visão do time).
+         * Demais perfis do painel: mesmos fretes retornados pela query — o RLS já limita o que o usuário pode ver.
+         * Antes filtrávamos só por created_by_user_id; fretes antigos ou sem responsável zeravam a tela.
+         */
+        const scopedRows = canViewGlobalPerformance ? normalizedRows : normalizedRows
+
         if (cancelled) return
+        setRows(scopedRows)
         setComerciais((usersRes.data as ComercialUser[]) || [])
+        hasLoadedRoutesRef.current = true
       } catch (err: unknown) {
         if (cancelled) return
         const msg = err instanceof Error ? err.message : 'Erro ao carregar performance'
@@ -756,29 +773,24 @@ export default function PerformancePage() {
     return () => {
       cancelled = true
     }
-  }, [didInitSelectedComercial])
+  }, [didInitSelectedComercial, routesRefreshVersion])
+
+  useEffect(() => {
+    if (!selectedPerfRoute || activePerfBlock) return
+    const latest = rows.find((route) => route.id === selectedPerfRoute.id)
+    if (latest && JSON.stringify(latest) !== JSON.stringify(selectedPerfRoute)) {
+      setSelectedPerfRoute(latest)
+    }
+  }, [rows, selectedPerfRoute, activePerfBlock])
 
   const periodBounds = useMemo(
     () => periodBoundsFromSelection(periodo, customStart, customEnd),
     [periodo, customStart, customEnd],
   )
-  const canViewGlobalPerformance = isGlobalPerformanceViewer(role)
-
-  const dashboardEligibleUsers = useMemo(() => new Set(comerciais.filter((user) => {
-        const userRole = user.role === 'operator' ? 'comercial' : user.role
-        if (performanceDashboard === 'highPerformance') return user.high_performance
-        if (performanceDashboard === 'commercial') return ['comercial', 'supervisor', 'operacional'].includes(userRole)
-        return true
-      }).map((user) => user.id)), [comerciais, performanceDashboard])
-
-  const dashboardRows = useMemo(() => {
-    if (!canViewGlobalPerformance || performanceDashboard === 'all') return rows
-    return rows.filter((route) => route.created_by_user_id && dashboardEligibleUsers.has(route.created_by_user_id))
-  }, [rows, dashboardEligibleUsers, performanceDashboard, canViewGlobalPerformance])
 
   const periodRows = useMemo(
-    () => filterRoutesByDateRange(dashboardRows, periodBounds.start, periodBounds.end),
-    [dashboardRows, periodBounds],
+    () => filterRoutesByDateRange(rows, periodBounds.start, periodBounds.end),
+    [rows, periodBounds],
   )
 
   const filteredRows = useMemo(() => {
@@ -802,13 +814,13 @@ export default function PerformancePage() {
 
   // O gráfico de cadastros usa created_at dentro do período, enquanto os demais
   // indicadores usam a data operacional da coleta (ou da entrega).
-  const activityRows = useMemo(() => dashboardRows.filter((route) => {
+  const activityRows = useMemo(() => rows.filter((route) => {
     const owner = route.created_by_user_id ?? '__sem_responsavel__'
     return (selectedComercial === 'all' || owner === selectedComercial)
       && (clientPaymentStatusFilter === 'all' || paymentStatusFilterValue(route.payment_status) === clientPaymentStatusFilter)
       && (freightStatusFilter === 'all' || route.status === freightStatusFilter)
       && (driverPaymentStatusFilter === 'all' || paymentStatusFilterValue(driverPaymentStatus(route)) === driverPaymentStatusFilter)
-  }), [dashboardRows, selectedComercial, clientPaymentStatusFilter, freightStatusFilter, driverPaymentStatusFilter])
+  }), [rows, selectedComercial, clientPaymentStatusFilter, freightStatusFilter, driverPaymentStatusFilter])
 
   const byUser = useMemo(() => {
     const map = new Map<string, UserPerfAgg>()
@@ -817,8 +829,7 @@ export default function PerformancePage() {
     filteredRows.forEach((r) => {
       const ownerId = r.created_by_user_id ?? '__sem_responsavel__'
       const user = commercialById.get(ownerId)
-      const sellerName = user?.name || user?.email || (ownerId === '__sem_responsavel__' ? 'Sem responsável' : 'Comercial')
-      const name = user?.performance_leader ? `⭐ ${sellerName}` : sellerName
+      const name = user?.name || user?.email || (ownerId === '__sem_responsavel__' ? 'Sem responsável' : 'Comercial')
       const email = user?.email || '-'
 
       const existing = map.get(ownerId)
@@ -827,12 +838,14 @@ export default function PerformancePage() {
         if (r.status === 'delivered') existing.entregues += 1
         if (r.status === 'cancelled') existing.cancelados += 1
         if (r.status === 'pending' || r.status === 'inTransit' || r.status === 'pickedUp') existing.emAndamento += 1
-        if (r.status === 'cancelled') return
-        existing.totalNf += r.nf_value ?? 0
-        existing.totalFreightValue += r.freight_value ?? r.nf_value ?? 0
-        existing.totalDriverValue += getRouteDriverTotalValue(r)
-        existing.totalTaxesValue += r.taxes_value ?? 0
-        existing.totalNetFreightValue += getRouteNetFreightValue(r)
+        if (r.status !== 'cancelled') {
+          existing.totalNf += r.nf_value ?? 0
+          existing.totalFreightValue += r.freight_value ?? r.nf_value ?? 0
+          existing.totalDriverValue += getRouteDriverTotalValue(r)
+          existing.totalTaxesValue += r.taxes_value ?? 0
+          existing.totalNetFreightValue += getRouteNetFreightValue(r)
+          existing.totalCommissionValue += r.commission_value ?? 0
+        }
         existing.totalKm += r.distance_km ?? 0
         return
       }
@@ -846,11 +859,12 @@ export default function PerformancePage() {
         cancelados: r.status === 'cancelled' ? 1 : 0,
         emAndamento: r.status === 'pending' || r.status === 'inTransit' || r.status === 'pickedUp' ? 1 : 0,
         totalNf: r.status === 'cancelled' ? 0 : r.nf_value ?? 0,
-        totalFreightValue: (r.status === 'cancelled' ? 0 : r.freight_value ?? r.nf_value ?? 0),
-        totalDriverValue: (r.status === 'cancelled' ? 0 : getRouteDriverTotalValue(r)),
-        totalTaxesValue: (r.status === 'cancelled' ? 0 : r.taxes_value ?? 0),
-        totalNetFreightValue: (r.status === 'cancelled' ? 0 : getRouteNetFreightValue(r)),
-        totalKm: (r.status === 'cancelled' ? 0 : r.distance_km ?? 0),
+        totalFreightValue: r.status === 'cancelled' ? 0 : r.freight_value ?? r.nf_value ?? 0,
+        totalDriverValue: r.status === 'cancelled' ? 0 : getRouteDriverTotalValue(r),
+        totalTaxesValue: r.status === 'cancelled' ? 0 : r.taxes_value ?? 0,
+        totalNetFreightValue: r.status === 'cancelled' ? 0 : getRouteNetFreightValue(r),
+        totalCommissionValue: r.status === 'cancelled' ? 0 : r.commission_value ?? 0,
+        totalKm: r.distance_km ?? 0,
       })
     })
 
@@ -861,7 +875,9 @@ export default function PerformancePage() {
     const totalFretes = filteredRows.length
     const entregues = filteredRows.filter((r) => r.status === 'delivered').length
     const cancelados = filteredRows.filter((r) => r.status === 'cancelled').length
-    const totalCancelledFreightValue = filteredRows.reduce((sum, r) => r.status === 'cancelled' ? sum + (r.freight_value ?? r.nf_value ?? 0) : sum, 0)
+    const cancelledFreightValue = filteredRows
+      .filter((r) => r.status === 'cancelled')
+      .reduce((sum, r) => sum + (r.freight_value ?? r.nf_value ?? 0), 0)
     const emAndamento = filteredRows.filter((r) => r.status === 'pending' || r.status === 'inTransit' || r.status === 'pickedUp').length
     const financialRows = filteredRows.filter((r) => r.status !== 'cancelled')
     const totalNf = financialRows.reduce((sum, r) => sum + (r.nf_value ?? 0), 0)
@@ -869,27 +885,28 @@ export default function PerformancePage() {
     const totalDriverValue = financialRows.reduce((sum, r) => sum + getRouteDriverTotalValue(r), 0)
     const totalTaxesValue = financialRows.reduce((sum, r) => sum + (r.taxes_value ?? 0), 0)
     const totalNetFreightValue = financialRows.reduce((sum, r) => sum + getRouteNetFreightValue(r), 0)
-    const totalKm = financialRows.reduce((sum, r) => sum + (r.distance_km ?? 0), 0)
+    const totalCommissionValue = financialRows.reduce((sum, r) => sum + (r.commission_value ?? 0), 0)
+    const totalKm = filteredRows.reduce((sum, r) => sum + (r.distance_km ?? 0), 0)
     const taxaEntrega = totalFretes > 0 ? (entregues / totalFretes) * 100 : 0
-    return { totalFretes, entregues, cancelados, totalCancelledFreightValue, emAndamento, totalNf, totalFreightValue, totalDriverValue, totalTaxesValue, totalNetFreightValue, totalKm, taxaEntrega }
+    return { totalFretes, entregues, cancelados, cancelledFreightValue, emAndamento, totalNf, totalFreightValue, totalDriverValue, totalTaxesValue, totalNetFreightValue, totalCommissionValue, totalKm, taxaEntrega }
   }, [filteredRows])
 
   const selectedComercialLabel = useMemo(() => {
     if (selectedComercial === 'all') return 'Time inteiro'
     if (selectedComercial === '__sem_responsavel__') return 'Sem responsável'
     const u = comerciais.find((c) => c.id === selectedComercial)
-    const label = u?.name || u?.email || 'Vendedor'
-    return u?.performance_leader ? `⭐ ${label}` : label
+    return u?.name || u?.email || 'Vendedor'
   }, [selectedComercial, comerciais])
 
   // Map id -> nome/email para resolver o vendedor de cada frete na tabela detalhada.
   const userById = useMemo(() => {
-    const map = new Map<string, { name: string; email: string; role: string }>()
+    const map = new Map<string, { name: string; email: string; role: string; commission_rate: number | null }>()
     comerciais.forEach((u) => {
       map.set(u.id, {
         name: u.name?.trim() || u.email,
         email: u.email,
         role: u.role,
+        commission_rate: u.commission_rate,
       })
     })
     return map
@@ -902,15 +919,17 @@ export default function PerformancePage() {
       const owner = r.created_by_user_id ? userById.get(r.created_by_user_id) : null
       const isMine = r.created_by_user_id && r.created_by_user_id === currentUserId
       const sellerName = owner?.name || (isMine ? currentUserName : null) || 'Sem responsável'
-      return { route: r, sellerName }
+      const sellerCommissionRate = owner?.commission_rate ?? null
+      return { route: r, sellerName, sellerCommissionRate }
     })
-  }, [statusFilteredRows, userById, currentUserId, currentUserName])
+  }, [statusFilteredRows, userById, currentUserId, currentUserName, role])
 
   const hasSemResponsavel = useMemo(
     () => periodRows.some((r) => !r.created_by_user_id),
     [periodRows],
   )
 
+  const canViewGlobalPerformance = isGlobalPerformanceViewer(role)
   const isStrictAdmin = role === 'admin'
   const canManagePerfModal = canEditPerformance(role)
   const canEditOperationalFields = canEditPerformanceOperationalFields(role)
@@ -935,6 +954,34 @@ export default function PerformancePage() {
     return Number.isFinite(parsed) ? parsed : null
   }, [])
 
+  const handleToggleCommissionPaid = useCallback(
+    async (route: Route) => {
+      if (!isStrictAdmin) return
+      const nextPaid = !route.commission_paid
+      setCommissionToggleRouteId(route.id)
+      try {
+        const { data, error: updateError } = await supabase
+          .from('routes')
+          .update({ commission_paid: nextPaid })
+          .eq('id', route.id)
+          .select('*')
+          .single()
+
+        if (updateError) throw new Error(updateError.message)
+        const updatedRoute = normalizeRouteFromApi((data as Record<string, unknown>) || {})
+        setRows((prev) => prev.map((r) => (r.id === updatedRoute.id ? updatedRoute : r)))
+        setSelectedPerfRoute((prev) => (prev?.id === updatedRoute.id ? updatedRoute : prev))
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Erro ao atualizar o status da comissão.'
+        alert(msg)
+      } finally {
+        setCommissionToggleRouteId(null)
+      }
+    },
+    [isStrictAdmin],
+  )
+
   const handleSaveObservation = useCallback(async () => {
     if (!selectedPerfRoute || !canManagePerfModal) return
     try {
@@ -947,7 +994,6 @@ export default function PerformancePage() {
       if (updateError) throw new Error(updateError.message)
       const updatedRoute = normalizeRouteFromApi((data as Record<string, unknown>) || {})
       setRows((prev) => prev.map((r) => (r.id === updatedRoute.id ? updatedRoute : r)))
-      notifyRoutesChanged()
       setSelectedPerfRoute(updatedRoute)
       setActivePerfBlock(null)
     } catch (err) {
@@ -1004,9 +1050,11 @@ export default function PerformancePage() {
       const taxesPercent = getRouteTaxesPercent(selectedPerfRoute)
       const seguroValue = calculateSeguroValue(nfValue, getRouteSeguroPercent(selectedPerfRoute))
       const netValue = calculateNetFreightValue(baseFreight, selectedPerfRoute.driver_value, taxesPercent, seguroValue, selectedPerfRoute.vale_pedagio, selectedPerfRoute.vale_pedagio_incluso)
+      const sellerRate = selectedPerfRoute.created_by_user_id ? comerciais.find((u) => u.id === selectedPerfRoute.created_by_user_id)?.commission_rate ?? null : null
       updatePayload.taxes_value = calculateTaxesValue(baseFreight, taxesPercent)
       updatePayload.seguro_value = seguroValue
       updatePayload.net_freight_value = netValue
+      updatePayload.commission_value = calculateCommissionValue(netValue, sellerRate)
     } else return
     try {
       setSavingFreightInfo(true)
@@ -1014,13 +1062,12 @@ export default function PerformancePage() {
       if (updateError) throw new Error(updateError.message)
       const updatedRoute = normalizeRouteFromApi((data as Record<string, unknown>) || {})
       setRows((prev) => prev.map((r) => r.id === updatedRoute.id ? updatedRoute : r))
-      notifyRoutesChanged()
       setSelectedPerfRoute(updatedRoute)
       setActivePerfBlock(null)
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Erro ao salvar o bloco.')
     } finally { setSavingFreightInfo(false) }
-  }, [selectedPerfRoute, canManagePerfModal, editingFreightInfoFields, parseCurrencyInput])
+  }, [selectedPerfRoute, canManagePerfModal, editingFreightInfoFields, parseCurrencyInput, comerciais])
 
   const handleSearchPerfCompany = useCallback(async () => {
     const digits = editingFreightInfoFields.companyCnpj.replace(/\D/g, '')
@@ -1061,6 +1108,10 @@ export default function PerformancePage() {
         valePedagioValue,
         valePedagioIncluso,
       )
+      const sellerRate = selectedPerfRoute.created_by_user_id
+        ? (comerciais.find((u) => u.id === selectedPerfRoute.created_by_user_id)?.commission_rate ?? null)
+        : null
+      const commissionValue = calculateCommissionValue(netFreightValue, sellerRate)
 
       const updatePayload: Partial<Route> = {
         ...(canManagePerfModal ? { freight_value: freightValue } : {}),
@@ -1073,6 +1124,7 @@ export default function PerformancePage() {
         seguro_percent: seguroPercent,
         seguro_value: seguroValue,
         net_freight_value: netFreightValue,
+        commission_value: commissionValue,
       }
 
       // Operacional envia apenas os campos autorizados. O banco recalcula os derivados.
@@ -1080,6 +1132,7 @@ export default function PerformancePage() {
         delete updatePayload.taxes_value
         delete updatePayload.seguro_value
         delete updatePayload.net_freight_value
+        delete updatePayload.commission_value
       }
 
       const { data, error: updateError } = await supabase
@@ -1092,7 +1145,6 @@ export default function PerformancePage() {
       if (updateError) throw new Error(updateError.message)
       const updatedRoute = normalizeRouteFromApi((data as Record<string, unknown>) || {})
       setRows((prev) => prev.map((r) => (r.id === updatedRoute.id ? updatedRoute : r)))
-      notifyRoutesChanged()
       setSelectedPerfRoute(updatedRoute)
       setActivePerfBlock(null)
     } catch (err) {
@@ -1101,7 +1153,7 @@ export default function PerformancePage() {
     } finally {
       setSavingFinancial(false)
     }
-  }, [selectedPerfRoute, canEditOperationalFields, editingFields, editingFreightInfoFields.freightValue, parseCurrencyInput, canEditPerfSeguro, canManagePerfModal, role])
+  }, [selectedPerfRoute, canEditOperationalFields, editingFields, editingFreightInfoFields.freightValue, parseCurrencyInput, canEditPerfSeguro, canManagePerfModal, comerciais, role])
 
   const handleSaveDriverFields = useCallback(async () => {
     if (!selectedPerfRoute || !canEditOperationalFields) return
@@ -1110,7 +1162,7 @@ export default function PerformancePage() {
       const updatePayload = {
         driver_name: editingDriverFields.driverName.trim() || null,
         driver_phone: editingDriverFields.driverPhone.trim() || null,
-        driver_payment_status: editingDriverFields.driverPaymentStatus.trim() || null,
+        driver_payment_status: editingDriverFields.driverPaymentType.trim() || null,
         driver_payment_type: editingDriverFields.driverPaymentType.trim() || null,
         vehicle: editingDriverFields.vehicle.trim() || null,
         plate: editingDriverFields.plate.trim() || null,
@@ -1128,7 +1180,6 @@ export default function PerformancePage() {
       if (updateError) throw new Error(updateError.message)
       const updatedRoute = normalizeRouteFromApi((data as Record<string, unknown>) || {})
       setRows((prev) => prev.map((r) => (r.id === updatedRoute.id ? updatedRoute : r)))
-      notifyRoutesChanged()
       setSelectedPerfRoute(updatedRoute)
       setActivePerfBlock(null)
     } catch (err) {
@@ -1195,6 +1246,15 @@ export default function PerformancePage() {
             {r.freight_id > 0 ? `#${r.freight_id}` : '—'}
           </span>
         )
+      case 'pgtoComissao':
+        return (
+          <CommissionPaidStatus
+            paid={Boolean(r.commission_paid)}
+            loading={commissionToggleRouteId === r.id}
+            editable={isStrictAdmin}
+            onToggle={() => void handleToggleCommissionPaid(r)}
+          />
+        )
       case 'cliente':
         return (
           <p className="max-w-[160px] text-gray-900 dark:text-slate-100 truncate" title={r.company_name?.trim() || '—'}>
@@ -1231,6 +1291,12 @@ export default function PerformancePage() {
         return (
           <span className="whitespace-nowrap">
             {visibleMoney.freight ? formatBRL(r.freight_value ?? r.nf_value ?? 0) : 'R$ ••••••'}
+          </span>
+        )
+      case 'comissao':
+        return (
+          <span className="whitespace-nowrap">
+            {visibleMoney.commission ? formatBRL(r.commission_value ?? 0) : 'R$ ••••••'}
           </span>
         )
       case 'data':
@@ -1279,7 +1345,8 @@ export default function PerformancePage() {
     const insurance = calculateSeguroValue(selectedPerfRoute.nf_value, insurancePercent)
     const taxes = calculateTaxesValue(base, taxPercent)
     const net = calculateNetFreightValue(base, parseCurrencyInput(editingFields.driverValue), taxPercent, insurance, parseCurrencyInput(editingFields.valePedagioValue), editingFields.valePedagioIncluso === 'true')
-    return { insurance, taxes, net }
+    const sellerRate = selectedPerfRoute.created_by_user_id ? comerciais.find((user) => user.id === selectedPerfRoute.created_by_user_id)?.commission_rate ?? null : null
+    return { insurance, taxes, net, commission: calculateCommissionValue(net, sellerRate) }
   })() : null
 
   return (
@@ -1290,14 +1357,12 @@ export default function PerformancePage() {
           <p className="text-sm text-gray-600 mt-1">
             {canViewGlobalPerformance
               ? selectedComercial === 'all'
-                ? role === 'admin'
-                  ? `Dashboard ${performanceDashboard === 'highPerformance' ? 'Alta performance' : performanceDashboard === 'commercial' ? 'Comercial' : 'Todos os usuários'}`
-                  : role === 'financeiro'
+                ? role === 'financeiro'
                   ? 'Visão financeira: performance de todos os comerciais'
                   : role === 'fiscal'
                   ? 'Visão fiscal: performance de todos os comerciais'
                   : role === 'supervisor'
-                  ? 'Visão do coordenador: performance comercial'
+                  ? 'Visão de supervisão: performance de todos os comerciais'
                   : 'Visão da performance de todo o time comercial'
                 : `Performance de ${selectedComercialLabel}`
               : `Métricas dos fretes no período — ${currentUserName}`}
@@ -1313,32 +1378,8 @@ export default function PerformancePage() {
               Os totais refletem os fretes disponíveis para sua conta no período, incluindo registros antigos sem responsável definido.
             </p>
           )}
-          {role === 'admin' && performanceDashboard === 'highPerformance' && dashboardEligibleUsers.size === 0 && (
-            <p className="mt-2 text-xs text-amber-700 dark:text-amber-300">
-              Nenhum vendedor foi selecionado ainda. Marque “Alta performance” em Permissões de usuários.
-            </p>
-          )}
         </div>
         <div className="flex items-center gap-2 flex-wrap">
-          {role === 'admin' && (
-            <div className="relative">
-              <BarChart3 className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500 pointer-events-none" aria-hidden />
-              <ChevronDown className="absolute right-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 dark:text-slate-300 pointer-events-none" aria-hidden />
-              <select
-                value={performanceDashboard}
-                onChange={(event) => {
-                  setPerformanceDashboard(event.target.value as PerformanceDashboard)
-                  setSelectedComercial('all')
-                }}
-                className="appearance-none rounded-xl border border-gray-200 dark:border-slate-700 bg-white/80 dark:bg-slate-900 pl-9 pr-8 py-2 text-xs text-gray-700 dark:text-slate-100 hover:bg-white dark:hover:bg-slate-800 transition-colors focus:outline-none focus:ring-2 focus:ring-slate-800/20 cursor-pointer"
-                aria-label="Selecionar dashboard de performance"
-              >
-                <option value="highPerformance" className={selectOptionClass}>Alta performance</option>
-                <option value="commercial" className={selectOptionClass}>Comercial</option>
-                <option value="all" className={selectOptionClass}>Todos os usuários</option>
-              </select>
-            </div>
-          )}
           {canViewGlobalPerformance && (
             <div className="relative">
               <Users className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500 pointer-events-none" aria-hidden />
@@ -1351,14 +1392,10 @@ export default function PerformancePage() {
               >
                 <option value="all" className={selectOptionClass}>Todos os vendedores ({periodRows.length})</option>
                 {comerciais
-                  .filter((u) => {
-                    if (performanceDashboard === 'highPerformance') return u.high_performance
-                    if (performanceDashboard === 'commercial') return ['comercial', 'operator', 'supervisor', 'operacional'].includes(u.role)
-                    return isPerformanceSellerRole(u.role)
-                  })
+                  .filter((u) => isPerformanceSellerRole(u.role))
                   .map((u) => {
                     const count = periodRows.filter((r) => r.created_by_user_id === u.id).length
-                    const label = `${u.performance_leader ? '⭐ ' : ''}${u.name || u.email}`
+                    const label = u.name || u.email
                     return (
                       <option key={u.id} value={u.id} className={selectOptionClass}>
                         {label} ({count})
@@ -1475,13 +1512,13 @@ export default function PerformancePage() {
         </div>
       )}
 
-      {(error || routesError) && (
+      {error && (
         <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">
-          Erro ao carregar a performance: {error || routesError}
+          Erro ao carregar a performance: {error}
         </div>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="rounded-2xl bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-500 p-4">
           <p className="text-xs text-gray-500 dark:text-slate-300">Total de fretes</p>
           <p className="text-2xl font-bold text-gray-900 dark:text-slate-100 mt-1">{formatNumber(totals.totalFretes)}</p>
@@ -1494,9 +1531,13 @@ export default function PerformancePage() {
           <p className="text-xs text-gray-500 dark:text-slate-300">Em andamento</p>
           <p className="text-2xl font-bold text-amber-700 mt-1">{formatNumber(totals.emAndamento)}</p>
         </div>
+        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-500 p-4">
+          <p className="text-xs text-gray-500 dark:text-slate-300">Fretes cancelados</p>
+          <p className="text-2xl font-bold text-red-700 dark:text-red-400 mt-1">{formatNumber(totals.cancelados)}</p>
+        </div>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <div className="rounded-2xl bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-500 p-4">
           <p className="text-xs text-gray-500 dark:text-slate-300">Valor total dos fretes</p>
           <MoneyValueRow
@@ -1533,28 +1574,39 @@ export default function PerformancePage() {
           />
         </div>
         <div className="rounded-2xl bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-500 p-4">
-          <p className="text-xs text-gray-500 dark:text-slate-300">Valor total dos fretes cancelados · {formatNumber(totals.cancelados)} fretes</p>
+          <p className="text-xs text-gray-500 dark:text-slate-300">Valor total de comissões</p>
           <MoneyValueRow
-            value={totals.totalCancelledFreightValue}
-            visible={visibleMoney.freight}
-            onToggle={() => toggleMoneyField('freight')}
+            value={totals.totalCommissionValue}
+            totalFreightValue={visibleMoney.freight ? totals.totalFreightValue : undefined}
+            visible={visibleMoney.commission}
+            onToggle={() => toggleMoneyField('commission')}
+          />
+        </div>
+        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-red-200 dark:border-red-900 p-4">
+          <p className="text-xs text-red-700 dark:text-red-300">Valor bruto dos fretes cancelados</p>
+          <MoneyValueRow
+            value={totals.cancelledFreightValue}
+            visible={visibleMoney.cancelledFreight}
+            onToggle={() => toggleMoneyField('cancelledFreight')}
           />
         </div>
       </div>
 
-      {isStrictAdmin && <PerformanceCharts
-        rows={filteredRows}
-        activityRows={activityRows}
-        allRows={dashboardRows}
-        sellers={comerciais}
-        selectedSeller={selectedComercial}
-        userId={currentUserId}
-        role={role}
-        bounds={periodBounds}
-        period={periodo}
-        showRevenue={visibleMoney.freight}
-        showGoal={visibleMoney.freight && visibleMoney.netFreight}
-      />}
+      {isStrictAdmin && (
+        <PerformanceCharts
+          rows={filteredRows}
+          activityRows={activityRows}
+          allRows={rows}
+          sellers={comerciais}
+          selectedSeller={selectedComercial}
+          userId={currentUserId}
+          role={role}
+          bounds={periodBounds}
+          period={periodo}
+          showRevenue={visibleMoney.freight}
+          showGoal={visibleMoney.freight && visibleMoney.netFreight}
+        />
+      )}
 
       {canViewGlobalPerformance ? (
         <div className="rounded-2xl border border-gray-200 dark:border-slate-500 bg-white dark:bg-slate-900 overflow-hidden">
@@ -1617,6 +1669,7 @@ export default function PerformancePage() {
                       </button>
                     </div>
                   </th>
+                  <th className="text-left px-5 py-3 font-semibold">Comissão total</th>
                 </tr>
               </thead>
               <tbody>
@@ -1642,12 +1695,15 @@ export default function PerformancePage() {
                       <td className="px-5 py-3 align-top dark:text-slate-100">
                         {visibleMoney.nfTable ? formatBRL(item.totalNetFreightValue) : 'R$ ••••••'}
                       </td>
+                      <td className="px-5 py-3 align-top dark:text-slate-100">
+                        {visibleMoney.commission ? formatBRL(item.totalCommissionValue) : 'R$ ••••••'}
+                      </td>
                     </tr>
                   )
                 })}
                 {!loading && byUser.length === 0 && (
                   <tr>
-                    <td className="px-4 py-8 text-gray-500" colSpan={6}>
+                    <td className="px-4 py-8 text-gray-500" colSpan={7}>
                       Nenhum dado de performance para o período selecionado.
                     </td>
                   </tr>
@@ -1695,7 +1751,7 @@ export default function PerformancePage() {
                 </tr>
               </thead>
               <tbody>
-                {detailedRows.map(({ route: r, sellerName }) => {
+                {detailedRows.map(({ route: r, sellerName, sellerCommissionRate }) => {
                   const statusLabel =
                     r.status === 'delivered'
                       ? 'Entregue'
@@ -1730,8 +1786,6 @@ export default function PerformancePage() {
                             {canViewGlobalPerformance || (r.created_by_user_id && r.created_by_user_id === currentUserId) ? (
                               <button
                                 type="button"
-                                disabled={r.id.startsWith('demo-')}
-                                title={r.id.startsWith('demo-') ? 'Frete de demonstração: edição indisponível' : undefined}
                                 onClick={() => setSelectedPerfRoute(r)}
                                 className="inline-flex items-center rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:text-slate-900 transition-colors dark:border-slate-500 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
                               >
@@ -1768,6 +1822,20 @@ export default function PerformancePage() {
                     <h2 className="text-2xl font-bold text-gray-900">
                       Frete #{selectedPerfRoute.freight_id > 0 ? selectedPerfRoute.freight_id : '—'}
                     </h2>
+                    {isStrictAdmin ? (
+                      <CommissionPaidStatus
+                        paid={Boolean(selectedPerfRoute.commission_paid)}
+                        loading={commissionToggleRouteId === selectedPerfRoute.id}
+                        editable
+                        compact={false}
+                        onToggle={() => void handleToggleCommissionPaid(selectedPerfRoute)}
+                      />
+                    ) : (
+                      <CommissionPaidStatus
+                        paid={Boolean(selectedPerfRoute.commission_paid)}
+                        compact={false}
+                      />
+                    )}
                   </div>
                   <div className="flex items-center gap-2 mt-1">
                     <div className={`w-2 h-2 rounded-full ${perfStatusDisplay(selectedPerfRoute.status).dotColor}`} />
@@ -1839,13 +1907,6 @@ export default function PerformancePage() {
                       {perfInfoInput('driver', 'pickupDate', 'Data de coleta (opcional)', { type: 'date' })}
                       {perfInfoInput('driver', 'estimatedDelivery', 'Previsão de entrega (opcional)', { type: 'date' })}
                     </div>
-                    <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-                      {perfDriverInput('vehicle', 'Veículo')}
-                      {perfDriverInput('plate', 'Placa')}
-                      <label className="block text-xs font-medium text-gray-700"><span className="mb-1 block">Status de pagamento do motorista</span>
-                        <select value={editingDriverFields.driverPaymentStatus} onChange={(e) => setEditingDriverFields((prev) => ({ ...prev, driverPaymentStatus: e.target.value }))} disabled={activePerfBlock !== 'driver'} className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm disabled:bg-gray-100"><option value="">—</option>{PAYMENT_STATUS_FILTER_OPTIONS.map((status) => <option key={status} value={status}>{status}</option>)}</select>
-                      </label>
-                    </div>
                   </PerfEditBlock>
 
                   <PerfEditBlock {...perfBlockProps('origin', 'Origem / Coleta', canManagePerfModal)}>
@@ -1882,6 +1943,7 @@ export default function PerformancePage() {
                     <div className="block text-xs font-medium text-gray-700"><span className="mb-1 block">Frete líquido</span><div className="rounded-lg border border-gray-300 bg-gray-100 px-3 py-2 text-sm">{moneyOrHidden(perfFinancePreview?.net ?? getRouteNetFreightValue(selectedPerfRoute), visibleMoney.netFreight)}</div></div>
                     <div className="space-y-2">{canEditPerfSeguro ? <label className="block text-xs font-medium text-gray-700"><span className="mb-1 block">Seguro (% sobre NF)</span><select value={editingFields.seguroPercent} onChange={(e) => setEditingFields((prev) => ({ ...prev, seguroPercent: e.target.value }))} disabled={activePerfBlock !== 'finance'} className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm disabled:bg-gray-100"><option value="0">0%</option><option value="0.2">0,2%</option></select></label> : <div className="text-xs text-gray-700">Seguro: {getRouteSeguroPercent(selectedPerfRoute)}% sobre NF</div>}<div className="block text-xs font-medium text-gray-700"><span className="mb-1 block">Valor do seguro</span><div className="rounded-lg border border-gray-300 bg-gray-100 px-3 py-2 text-sm">{moneyOrHidden(perfFinancePreview?.insurance ?? getRouteSeguroValue(selectedPerfRoute), visibleMoney.taxes)}</div></div></div>
                     <div className="space-y-2">{perfFinancialInput('taxesPercent', 'Tributos (%)')}<div className="block text-xs font-medium text-gray-700"><span className="mb-1 block">Valor dos tributos</span><div className="rounded-lg border border-gray-300 bg-gray-100 px-3 py-2 text-sm">{moneyOrHidden(perfFinancePreview?.taxes ?? selectedPerfRoute.taxes_value, visibleMoney.taxes)}</div></div></div>
+                    <div className="block text-xs font-medium text-gray-700"><span className="mb-1 block">Comissão</span><div className="rounded-lg border border-gray-300 bg-gray-100 px-3 py-2 text-sm">{moneyOrHidden(perfFinancePreview?.commission ?? selectedPerfRoute.commission_value, visibleMoney.commission)}</div></div>
                     {perfFinancialInput('cteValue', 'Valor do CT-e', !visibleMoney.freight)}
                     <div className="space-y-2">{perfFinancialInput('valePedagioValue', 'Vale pedágio', !visibleMoney.freight)}<label className="block text-xs font-medium text-gray-700"><span className="sr-only">Vale pedágio incluso</span><select value={editingFields.valePedagioIncluso} onChange={(e) => setEditingFields((prev) => ({ ...prev, valePedagioIncluso: e.target.value }))} disabled={activePerfBlock !== 'finance'} className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm disabled:bg-gray-100"><option value="true">Incluso</option><option value="false">Não incluso</option></select></label></div>
                     </div>
@@ -1999,3 +2061,4 @@ export default function PerformancePage() {
     </div>
   )
 }
+

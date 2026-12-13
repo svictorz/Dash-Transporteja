@@ -25,11 +25,11 @@ function load(file) {
 const { DashboardOverview } = load('components/dashboard/DashboardOverview.tsx')
 const { MonthlyGoalView } = load('components/dashboard/MonthlyGoalCard.tsx')
 const { buildDashboardMetrics } = load('lib/utils/dashboard-metrics.ts')
-const route = { id: 'one', freight_id: 321, created_by_user_id: 'seller', created_at: '2026-11-07T12:00:00Z', pickup_date: '2026-11-07', status: 'inTransit', company_name: 'Cliente teste', origin: 'São Paulo', origin_state: 'SP', destination: 'Aracaju', destination_state: 'SE', freight_value: 9876.54, driver_value: 4000, taxes_percent: 18, seguro_percent: 0.2, net_freight_value: 2456.78 }
+const route = { id: 'one', freight_id: 321, created_by_user_id: 'seller', created_at: '2026-11-07T12:00:00Z', pickup_date: '2026-11-07', status: 'inTransit', company_name: 'Cliente teste', origin: 'São Paulo', origin_state: 'SP', destination: 'Aracaju', destination_state: 'SE', freight_value: 9876.54, driver_value: 4000, taxes_percent: 18, seguro_percent: 0.2, net_freight_value: 2456.78, commission_value: 654.32 }
 const metrics = buildDashboardMetrics([route], 'seller', 'month', new Date(2026, 10, 7))
 const render = showValues => renderToStaticMarkup(React.createElement(DashboardOverview, {
-  teamGoal: { amount: 15000, netAmount: 4000 }, teamActual: { revenue: 9876.54, netRevenue: 2456.78 }, personalGoal: { amount: 15000, netAmount: 4000 }, personalActual: { revenue: 9876.54, netRevenue: 2456.78 }, metrics, period: 'month', onPeriodChange() {}, onRefresh() {}, refreshing: false, isAdmin: false,
-  showValues, onToggleValues() {},
+  metrics, period: 'month', onPeriodChange() {}, onRefresh() {}, refreshing: false, isAdmin: false,
+  savingCommissionId: null, onToggleCommission() {}, showValues, onToggleValues() {},
   customRange: { start: '2026-11-01', end: '2026-11-07' },
   customDraft: { start: '2026-11-01', end: '2026-11-10' },
   goal: React.createElement(MonthlyGoalView, { revenue: 9876.54, amount: 15000, netRevenue: 2456.78, netAmount: 4000, monthLabel: 'novembro de 2026', loading: false, error: null, showValues }),
@@ -39,8 +39,8 @@ assert.ok(!shown.includes('Data inicial do Dashboard') && !shown.includes('Data 
 assert.ok(shown.includes('Cadastros no período selecionado'))
 assert.ok(shown.includes('Quantidade de fretes por dia no período selecionado'))
 const custom = renderToStaticMarkup(React.createElement(DashboardOverview, {
-  teamGoal: { amount: 15000, netAmount: 4000 }, teamActual: { revenue: 9876.54, netRevenue: 2456.78 }, personalGoal: { amount: 15000, netAmount: 4000 }, personalActual: { revenue: 9876.54, netRevenue: 2456.78 }, metrics, period: 'custom', onPeriodChange() {}, onRefresh() {}, refreshing: false, isAdmin: false,
-  showValues: true, onToggleValues() {},
+  metrics, period: 'custom', onPeriodChange() {}, onRefresh() {}, refreshing: false, isAdmin: false,
+  savingCommissionId: null, onToggleCommission() {}, showValues: true, onToggleValues() {},
   customRange: { start: '2026-11-01', end: '2026-11-07' },
   customDraft: { start: '2026-11-01', end: '2026-11-10' },
   onCustomDraftChange() {}, onApplyCustomRange() {},
@@ -49,14 +49,14 @@ const custom = renderToStaticMarkup(React.createElement(DashboardOverview, {
 for (const option of ['7 dias', '15 dias', 'Este mês', 'Mês passado', 'Todo o período', 'Personalizado']) assert.ok(custom.includes(option), `Missing period ${option}`)
 assert.ok(custom.includes('Data inicial do Dashboard') && custom.includes('Data final do Dashboard'))
 assert.ok(custom.includes('Clique em Aplicar para atualizar os indicadores.'))
-for (const value of ['9.876,54',  '2.456,78', '4.000,00', '15.000,00', '5.123,46', '65,8%']) {
+for (const value of ['9.876,54', '654,32', '2.456,78', '4.000,00', '15.000,00', '5.123,46', '65,8%']) {
   assert.ok(shown.includes(value), `Visible mode should show ${value}`)
   assert.ok(!hidden.includes(value), `Hidden mode must remove ${value}`)
 }
-assert.ok(shown.includes('Lucro líquido'))
-assert.ok(shown.includes('Meta de lucro'))
-assert.ok(shown.includes('#ef4444'), 'Below 80% the gauge must be red')
-assert.ok(!hidden.includes('Lucro líquido'))
+assert.ok(shown.includes('Lucro líquido do mês'))
+assert.ok(shown.includes('Meta de lucro líquido'))
+assert.ok(shown.includes('#22c55e'), 'The inner profit gauge must be green')
+assert.ok(!hidden.includes('Lucro líquido do mês'))
 assert.ok(!hidden.includes('9,9 mil'), 'Revenue axis must be hidden too')
 assert.ok(!hidden.includes('pathLength="100"'), 'Goal gauge must not disclose its percentage')
 assert.ok(hidden.includes('R$ ••••••'))

@@ -21,11 +21,11 @@ export function buildCotacaoProposal(analysis: ProposalAnalysis, kind: ProposalK
   const draft = analysis.snapshot?.draft
   const distanceKm = Number(analysis.snapshot?.distance_km)
   const analyzedTotal = Number(analysis.result?.[kind]?.total)
-  if (!draft?.origem?.trim() || !draft?.destino?.trim() || !Number.isFinite(distanceKm) || distanceKm <= 0 || !Number.isFinite(analyzedTotal) || analyzedTotal < (kind === 'fracionado' && distanceKm <= 300 ? Math.round(Number(draft.cubagemM3) * 35000) / 100 : 1500) || !Number.isFinite(Number(draft.cubagemM3)) || Number(draft.cubagemM3) <= 0) {
+  if (!draft?.origem?.trim() || !draft?.destino?.trim() || !Number.isFinite(distanceKm) || distanceKm <= 0 || !Number.isFinite(analyzedTotal) || analyzedTotal < 1500 || !Number.isFinite(Number(draft.cubagemM3)) || Number(draft.cubagemM3) <= 0) {
     throw new Error('Dados aprovados insuficientes para gerar a proposta.')
   }
   const total = pdfPrice ?? analyzedTotal
-  const minimum = kind === 'fracionado' && distanceKm <= 300 ? Math.round(Number(draft.cubagemM3) * 35000) / 100 : Math.max(1500, Number(analysis.result[kind].minimum) || 1500)
+  const minimum = Math.max(1500, Number(analysis.result[kind].minimum) || 1500)
   if (!Number.isFinite(total) || total < minimum || Math.abs(total * 100 - Math.round(total * 100)) > 1e-6) {
     throw new Error('Informe um valor válido, com até dois decimais, igual ou acima do mínimo da modalidade.')
   }

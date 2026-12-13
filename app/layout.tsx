@@ -12,6 +12,12 @@ const ConsentBanner = dynamic(() => import('@/components/ConsentBanner'), {
   ssr: false,
 })
 
+const inter = Inter({
+  subsets: ['latin'],
+  variable: '--font-inter',
+  display: 'swap',
+})
+
 export const metadata: Metadata = {
   title: 'Gestão Operacional | OP TRANSPORTES',
   description: 'Gestão logística, cotações e acompanhamento de operações',
@@ -42,8 +48,8 @@ export default function RootLayout({
   children: React.ReactNode
 }) {
   return (
-    <html lang="pt-BR" suppressHydrationWarning>
-      <body suppressHydrationWarning>
+    <html lang="pt-BR" className={inter.variable} suppressHydrationWarning>
+      <body className={inter.className} suppressHydrationWarning>
         <Script id="theme-init" strategy="beforeInteractive">
           {`try{var k=${JSON.stringify(THEME_STORAGE_KEY)};var t=localStorage.getItem(k);document.documentElement.classList.toggle('dark',t==='dark');}catch(e){}`}
         </Script>

@@ -18,6 +18,7 @@ import { formatCNPJDisplay } from '@/lib/services/cnpj'
 import { validateCNPJ } from '@/lib/utils/validation'
 import { Driver } from '@/lib/services/drivers'
 import CEPInput from '@/components/transporteja/CEPInput'
+import CommissionPaidStatus from '@/components/transporteja/CommissionPaidStatus'
 import { CEPData } from '@/lib/services/cep'
 import { findCityMatch, prefetchCityIndex } from '@/lib/services/ibge'
 import { supabase } from '@/lib/supabase/client'
@@ -29,9 +30,11 @@ import {
   SEGURO_PERCENT_CHOICES,
   SEGURO_PERCENT_DEFAULT,
   TAXES_PERCENT_CHOICES,
+  calculateCommissionValue,
   calculateNetFreightValue,
   calculateSeguroValue,
   calculateTaxesValue,
+  getRouteCommissionValue,
   getRouteNetFreightValue,
   getRouteDriverTotalValue,
   isValePedagioIncluso,
@@ -122,7 +125,7 @@ const EMPTY_DOCUMENTS: Record<DocumentKey, RouteDocument[]> = {
   freteDocs: [],
 }
 
-import { ROUTE_STATUS_OPTIONS } from '@/lib/constants/route-status'
+const ROUTE_STATUS_OPTIONS: RouteStatus[] = ['pending', 'pickedUp', 'inTransit', 'delivered', 'documentation', 'cancelled']
 const PAYMENT_STATUS_OPTIONS = ['Pendente', '50%', '70%', '100%'] as const
 const PAYMENT_TYPE_OPTIONS = ['Pix', 'Link de Pagamento', 'Boleto'] as const
 const DRIVER_PAYMENT_TYPE_OPTIONS = ['Pendente', '50%', '70%', '100%'] as const
@@ -191,21 +194,11 @@ export default function RotasPage() {
   const [uploadingDocument, setUploadingDocument] = useState<DocumentKey | null>(null)
   const [removingDocumentPath, setRemovingDocumentPath] = useState<string | null>(null)
   const [updatingStatusRouteId, setUpdatingStatusRouteId] = useState<string | null>(null)
+  const [commissionToggleRouteId, setCommissionToggleRouteId] = useState<string | null>(null)
   
   const [companyInput, setCompanyInput] = useState('')
-  const [companySearch, setCompanySearch] = useState('')
-  const [showCompanySuggestions, setShowCompanySuggestions] = useState(false)
-  const [selectedCompany, setSelectedCompany] = useState<Client | null>(null)
   const [companyLookup, setCompanyLookup] = useState<{ kind: 'idle' | 'loading' | 'existing' | 'new' | 'error'; cnpj: string; message?: string }>({ kind: 'idle', cnpj: '' })
   const companyLookupSequence = useRef(0)
-  const companySuggestions = useMemo(() => {
-    const terms = companySearch.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim().split(/\s+/).filter(Boolean)
-    if (terms.join('').length < 2 || !/[a-zA-ZÀ-ÿ]/.test(companySearch)) return []
-    return clients.filter((client) => {
-      const name = client.company_name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
-      return terms.every((term) => name.includes(term))
-    }).slice(0, 8)
-  }, [clients, companySearch])
   
   // Estado do formulário
   const [formData, setFormData] = useState({
@@ -229,6 +222,7 @@ export default function RotasPage() {
     driverValue: '',
     taxesValue: '',
     netFreightValue: '',
+    commissionValue: '',
     paymentStatus: '',
     paymentType: '',
     freightType: '',
@@ -420,9 +414,6 @@ export default function RotasPage() {
       (!!route.company_email && equalsFold(c.email, route.company_email))
     )
     setCompanyInput(client?.company_name || route.company_name || '')
-    setSelectedCompany(client || null)
-    setCompanySearch(route.company_cnpj || client?.company_name || '')
-    setShowCompanySuggestions(false)
     companyLookupSequence.current += 1
     setCompanyLookup({
       kind: route.company_cnpj ? 'existing' : 'idle',
@@ -449,6 +440,7 @@ export default function RotasPage() {
       driverValue: route.driver_value != null ? String(route.driver_value).replace('.', ',') : '',
       taxesValue: route.taxes_value != null ? String(route.taxes_value).replace('.', ',') : '',
       netFreightValue: route.net_freight_value != null ? String(route.net_freight_value).replace('.', ',') : '',
+      commissionValue: route.commission_value != null ? String(route.commission_value).replace('.', ',') : '',
       paymentStatus: route.payment_status || '',
       paymentType: route.payment_type || '',
       freightType: route.freight_type || '',
@@ -489,6 +481,23 @@ export default function RotasPage() {
     handleOpenEdit,
     router,
   ])
+
+  const handleToggleCommissionPaid = useCallback(
+    async (routeId: string, currentPaid: boolean) => {
+      if (!isAdminUser) return
+      setCommissionToggleRouteId(routeId)
+      try {
+        await updateRoute(routeId, { commission_paid: !currentPaid })
+      } catch (err: unknown) {
+        const msg =
+          err instanceof Error ? err.message : 'Erro ao atualizar o status da comissão.'
+        alert(msg)
+      } finally {
+        setCommissionToggleRouteId(null)
+      }
+    },
+    [isAdminUser, updateRoute],
+  )
 
   const handleDeleteRoute = async (id: string) => {
     if (!confirm('Tem certeza que deseja excluir esta rota?')) return
@@ -618,10 +627,7 @@ export default function RotasPage() {
       if (sequence !== companyLookupSequence.current) return
       const existing = registeredClients.find((client) => client.cnpj?.replace(/\D/g, '') === digits)
       if (existing) {
-        setSelectedCompany(existing)
         setCompanyInput(existing.company_name)
-        setCompanySearch(formatCNPJDisplay(digits))
-        setShowCompanySuggestions(false)
         setFormData((previous) => ({
           ...previous,
           companyCnpj: formatCNPJDisplay(digits),
@@ -631,7 +637,6 @@ export default function RotasPage() {
         }))
         setCompanyLookup({ kind: 'existing', cnpj: digits })
       } else {
-        setSelectedCompany(null)
         setCompanyLookup({ kind: 'new', cnpj: digits, message: 'Empresa não encontrada. Preencha os dados para cadastrá-la ao salvar o frete.' })
       }
     } catch {
@@ -642,23 +647,10 @@ export default function RotasPage() {
   }
 
   const handleCompanyCnpjChange = (value: string) => {
-    if (/[a-zA-ZÀ-ÿ]/.test(value)) {
-      companyLookupSequence.current += 1
-      setCompanySearch(value)
-      setShowCompanySuggestions(true)
-      setCompanyInput('')
-      setSelectedCompany(null)
-      setCompanyLookup({ kind: 'idle', cnpj: '' })
-      setFormData((previous) => ({ ...previous, companyCnpj: '', companyResponsible: '', companyPhone: '', companyEmail: '' }))
-      return
-    }
     const digits = value.replace(/\D/g, '').slice(0, 14)
     if (digits === formData.companyCnpj.replace(/\D/g, '')) return
     companyLookupSequence.current += 1
-    setCompanySearch(digits.length === 14 ? formatCNPJDisplay(digits) : digits)
-    setShowCompanySuggestions(false)
     setCompanyInput('')
-    setSelectedCompany(null)
     setCompanyLookup({ kind: 'idle', cnpj: digits })
     setFormData((previous) => ({
       ...previous,
@@ -666,23 +658,6 @@ export default function RotasPage() {
       companyResponsible: '',
       companyPhone: '',
       companyEmail: '',
-    }))
-  }
-
-  const selectCompanySuggestion = (client: Client) => {
-    const digits = (client.cnpj || '').replace(/\D/g, '')
-    companyLookupSequence.current += 1
-    setCompanySearch(digits ? formatCNPJDisplay(digits) : client.company_name)
-    setShowCompanySuggestions(false)
-    setSelectedCompany(client)
-    setCompanyInput(client.company_name)
-    setCompanyLookup({ kind: 'existing', cnpj: digits })
-    setFormData((previous) => ({
-      ...previous,
-      companyCnpj: digits ? formatCNPJDisplay(digits) : '',
-      companyResponsible: client.responsible || '',
-      companyPhone: client.whatsapp || '',
-      companyEmail: client.email || '',
     }))
   }
 
@@ -717,6 +692,8 @@ export default function RotasPage() {
     return Number.isFinite(parsed) && parsed >= 0 && parsed < 1_000_000_000 ? parsed : null
   }
 
+  /** Alíquota de comissão do vendedor logado (cada um só lança/edita os próprios fretes). */
+  const commissionRate = currentUser?.commission_rate ?? null
 
   /** Prévia dos valores calculados enquanto o modal (novo/editar) está aberto. */
   const formPreview = useMemo(() => {
@@ -732,6 +709,7 @@ export default function RotasPage() {
       taxes: calculateTaxesValue(freight, taxesPercent),
       seguro,
       net,
+      commission: calculateCommissionValue(net, commissionRate),
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
@@ -742,6 +720,7 @@ export default function RotasPage() {
     formData.seguroPercent,
     formData.valePedagio,
     formData.valePedagioIncluso,
+    commissionRate,
   ])
 
   const handleCreateRoute = async (e: React.FormEvent) => {
@@ -755,15 +734,11 @@ export default function RotasPage() {
     }
 
     const companyCnpj = formData.companyCnpj.replace(/\D/g, '')
-    if (!companyCnpj && !selectedCompany) {
-      alert('Escolha uma empresa cadastrada ou informe um CNPJ válido.')
-      return
-    }
-    if (companyCnpj && !validateCNPJ(companyCnpj).valid) {
+    if (!validateCNPJ(companyCnpj).valid) {
       alert('Informe um CNPJ válido para a empresa.')
       return
     }
-    if (companyCnpj && (companyLookup.cnpj !== companyCnpj || !['existing', 'new'].includes(companyLookup.kind))) {
+    if (companyLookup.cnpj !== companyCnpj || !['existing', 'new'].includes(companyLookup.kind)) {
       alert('Clique em Buscar empresa antes de salvar o frete.')
       return
     }
@@ -807,13 +782,13 @@ export default function RotasPage() {
       }
 
       await ensureCompanyRouteSchema()
-      const companyResolved = companyCnpj ? (await ensureClientByCnpj({
+      const { client: companyResolved } = await ensureClientByCnpj({
         cnpj: formatCNPJDisplay(companyCnpj),
         companyName: companyInput,
         responsible: formData.companyResponsible,
         phone: formData.companyPhone,
         email: formData.companyEmail,
-      })).client : selectedCompany!
+      })
 
       const freightValue = parseCurrencyInput(formData.freightValue)
       const driverValue = parseCurrencyInput(formData.driverValue)
@@ -848,7 +823,7 @@ export default function RotasPage() {
       seguro_percent: seguroPercent,
       seguro_value: seguroValue,
       net_freight_value: netFreightValue,
-      commission_value: 0,
+      commission_value: calculateCommissionValue(netFreightValue, commissionRate),
       payment_status: formData.paymentStatus.trim() || null,
       payment_type: formData.paymentType.trim() || null,
       freight_type: (formData.freightType || null) as 'Dedicado' | 'Fracionado' | null,
@@ -865,7 +840,7 @@ export default function RotasPage() {
         pickup_date: pickupDate,
         status: 'pending',
         company_name: companyResolved.company_name,
-        company_cnpj: companyCnpj ? formatCNPJDisplay(companyCnpj) : null,
+        company_cnpj: formatCNPJDisplay(companyCnpj),
         company_responsible: formData.companyResponsible.trim() || companyResolved.responsible,
         company_phone: formData.companyPhone.trim() || companyResolved.whatsapp,
         company_email: formData.companyEmail.trim() || companyResolved.email,
@@ -899,7 +874,7 @@ export default function RotasPage() {
     }
 
     const companyCnpj = formData.companyCnpj.replace(/\D/g, '')
-    if (companyCnpj && !validateCNPJ(companyCnpj).valid) {
+    if ((companyCnpj || editingRoute?.company_cnpj) && !validateCNPJ(companyCnpj).valid) {
       alert('Informe um CNPJ válido para a empresa.')
       return
     }
@@ -960,7 +935,7 @@ export default function RotasPage() {
             phone: formData.companyPhone,
             email: formData.companyEmail,
           })).client
-        : selectedCompany
+        : null
 
       const freightValue = parseCurrencyInput(formData.freightValue)
       const driverValue = parseCurrencyInput(formData.driverValue)
@@ -1013,7 +988,7 @@ export default function RotasPage() {
         seguro_percent: seguroPercent,
         seguro_value: seguroValue,
         net_freight_value: netFreightValue,
-        commission_value: 0,
+        commission_value: calculateCommissionValue(netFreightValue, commissionRate),
         payment_status: formData.paymentStatus.trim() || null,
         payment_type: formData.paymentType.trim() || null,
         freight_type: (formData.freightType || null) as 'Dedicado' | 'Fracionado' | null,
@@ -1032,7 +1007,7 @@ export default function RotasPage() {
         pickup_date: pickupDate,
         status: editingRoute.status,
         company_name: companyResolved?.company_name || companyInput.trim(),
-        company_cnpj: companyCnpj ? formatCNPJDisplay(companyCnpj) : null,
+        ...(companyCnpj ? { company_cnpj: formatCNPJDisplay(companyCnpj) } : {}),
         company_responsible: formData.companyResponsible.trim() || companyResolved?.responsible || null,
         company_phone: formData.companyPhone.trim() || companyResolved?.whatsapp || null,
         company_email: formData.companyEmail.trim() || companyResolved?.email || null,
@@ -1056,9 +1031,6 @@ export default function RotasPage() {
   const handleCloseCreateModal = () => {
     setShowCreateModal(false)
     setCompanyInput('')
-    setCompanySearch('')
-    setShowCompanySuggestions(false)
-    setSelectedCompany(null)
     setCompanyLookup({ kind: 'idle', cnpj: '' })
     companyLookupSequence.current += 1
     setOriginCEP('')
@@ -1086,6 +1058,7 @@ export default function RotasPage() {
       driverValue: '',
       taxesValue: '',
       netFreightValue: '',
+      commissionValue: '',
       paymentStatus: '',
       paymentType: '',
       freightType: '',
@@ -1106,9 +1079,6 @@ export default function RotasPage() {
     setShowEditModal(false)
     setEditingRoute(null)
     setCompanyInput('')
-    setCompanySearch('')
-    setShowCompanySuggestions(false)
-    setSelectedCompany(null)
     setCompanyLookup({ kind: 'idle', cnpj: '' })
     companyLookupSequence.current += 1
     setOriginCEP('')
@@ -1136,6 +1106,7 @@ export default function RotasPage() {
       driverValue: '',
       taxesValue: '',
       netFreightValue: '',
+      commissionValue: '',
       paymentStatus: '',
       paymentType: '',
       freightType: '',
@@ -1157,56 +1128,32 @@ export default function RotasPage() {
       <h3 id="route-company-heading" className="text-sm font-semibold text-gray-900">Empresa</h3>
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <div>
-          <label className="mb-2 block text-sm font-semibold text-gray-900" htmlFor="route-company-cnpj">Buscar empresa por CNPJ ou nome <span className="text-red-500">{showEditModal && !formData.companyCnpj ? '(opcional para frete antigo)' : '*'}</span></label>
-          <div className="relative flex gap-2">
+          <label className="mb-2 block text-sm font-semibold text-gray-900" htmlFor="route-company-cnpj">CNPJ da empresa <span className="text-red-500">{showEditModal && !formData.companyCnpj ? '(opcional para frete antigo)' : '*'}</span></label>
+          <div className="flex gap-2">
             <input
               id="route-company-cnpj"
               type="text"
+              inputMode="numeric"
               autoComplete="off"
-              value={companySearch}
+              value={formData.companyCnpj}
               onChange={(event) => handleCompanyCnpjChange(event.target.value)}
-              onFocus={() => { if (/[a-zA-ZÀ-ÿ]/.test(companySearch)) setShowCompanySuggestions(true) }}
-              onKeyDown={(event) => {
-                if (event.key === 'Escape') setShowCompanySuggestions(false)
-                if (event.key === 'Enter' && showCompanySuggestions && companySuggestions.length > 0) {
-                  event.preventDefault()
-                  selectCompanySuggestion(companySuggestions[0])
-                }
-              }}
               className="min-w-0 flex-1 rounded-lg border border-gray-300 bg-gray-50 px-4 py-3 focus:outline-none focus:ring-2 focus:ring-slate-800"
-              placeholder="Digite o CNPJ ou o nome da empresa"
+              placeholder="00.000.000/0000-00"
               aria-invalid={companyLookup.kind === 'error'}
-              role="combobox"
-              aria-autocomplete="list"
-              aria-expanded={showCompanySuggestions && companySearch.trim().length >= 2}
-              aria-controls="route-company-suggestions"
             />
             <button
               type="button"
-              aria-label="Buscar empresa por CNPJ ou nome"
-              title="Buscar empresa por CNPJ ou nome"
-              onClick={() => {
-                if (/[a-zA-ZÀ-ÿ]/.test(companySearch)) setShowCompanySuggestions(true)
-                else void lookupCompanyByCnpj(formData.companyCnpj, ++companyLookupSequence.current)
-              }}
+              aria-label="Buscar empresa pelo CNPJ"
+              title="Buscar empresa pelo CNPJ"
+              onClick={() => void lookupCompanyByCnpj(formData.companyCnpj, ++companyLookupSequence.current)}
               disabled={companyLookup.kind === 'loading'}
               className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white hover:bg-blue-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {companyLookup.kind === 'loading' ? <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" /> : <Search className="h-5 w-5" aria-hidden="true" />}
             </button>
-            {showCompanySuggestions && /[a-zA-ZÀ-ÿ]/.test(companySearch) && companySearch.trim().length >= 2 && (
-              <div id="route-company-suggestions" className="absolute left-0 right-14 top-full z-30 mt-1 max-h-64 overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg" role="listbox" aria-label="Empresas encontradas">
-                {clientsLoading ? <p className="px-3 py-2 text-sm text-gray-500">Carregando empresas...</p> : companySuggestions.length === 0 ? <p className="px-3 py-2 text-sm text-gray-500">Nenhuma empresa encontrada.</p> : companySuggestions.map((client) => (
-                  <button key={client.id} type="button" role="option" aria-selected={false} onClick={() => selectCompanySuggestion(client)} className="block w-full px-3 py-2 text-left hover:bg-blue-50 focus:bg-blue-50 focus:outline-none">
-                    <span className="block truncate text-sm font-medium text-gray-900">{client.company_name}</span>
-                    <span className="text-xs text-gray-500">{client.cnpj || 'CNPJ não informado'}</span>
-                  </button>
-                ))}
-              </div>
-            )}
           </div>
           <p className={`mt-1 text-xs ${companyLookup.kind === 'error' ? 'text-red-600' : companyLookup.kind === 'existing' ? 'text-emerald-700' : 'text-gray-500'}`} role="status">
-            {companyLookup.kind === 'loading' ? 'Consultando clientes...' : companyLookup.kind === 'existing' ? 'Empresa encontrada no cadastro.' : companyLookup.message || 'Digite o nome para escolher uma empresa ou informe o CNPJ e clique na lupa.'}
+            {companyLookup.kind === 'loading' ? 'Consultando clientes...' : companyLookup.kind === 'existing' ? 'Empresa encontrada no seu cadastro.' : companyLookup.message || 'Informe o CNPJ e clique em Buscar empresa.'}
           </p>
         </div>
         <label className="block text-sm font-semibold text-gray-900">
@@ -1315,6 +1262,7 @@ export default function RotasPage() {
               <input type="text" readOnly value={formatCurrencyBR(formPreview.taxes)} className={calculatedClass} aria-label="Valor dos tributos" />
               <p className="mt-1 text-xs text-gray-500">Calculado automaticamente sobre o valor do frete.</p>
             </div>
+            {calculated('Comissão', formPreview.commission, `Calculada automaticamente: ${commissionRate ?? 30}% do frete líquido.`)}
             {editable('Valor do CT-e (opcional)', 'cteValue', 'Ex: 150,00')}
             <div className="min-w-0">
               {editable('Vale pedágio (opcional)', 'valePedagio', 'Ex: 300,00')}
@@ -1493,6 +1441,9 @@ export default function RotasPage() {
                 <th className="px-3 sm:px-4 lg:px-6 py-4 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">
                   Frete
                 </th>
+                <th className="px-3 sm:px-4 lg:px-6 py-4 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider whitespace-nowrap">
+                  Pgto. comissão
+                </th>
                 <th className="hidden sm:table-cell px-3 sm:px-4 lg:px-6 py-4 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">
                   Cliente
                 </th>
@@ -1514,6 +1465,9 @@ export default function RotasPage() {
                 <th className="hidden xl:table-cell px-3 sm:px-4 lg:px-6 py-4 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">
                   Frete Líquido
                 </th>
+                <th className="hidden 2xl:table-cell px-3 sm:px-4 lg:px-6 py-4 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">
+                  Comissão
+                </th>
                 <th className="px-3 sm:px-4 lg:px-6 py-4 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">
                   Status
                 </th>
@@ -1533,6 +1487,14 @@ export default function RotasPage() {
                       <span className="text-sm font-medium text-gray-900">
                         #{route.freight_id}
                       </span>
+                    </td>
+                    <td className="px-3 sm:px-4 lg:px-6 py-4 whitespace-nowrap">
+                      <CommissionPaidStatus
+                        paid={route.commission_paid === true}
+                        loading={commissionToggleRouteId === route.id}
+                        editable={isAdminUser}
+                        onToggle={() => void handleToggleCommissionPaid(route.id, route.commission_paid === true)}
+                      />
                     </td>
                     <td className="hidden sm:table-cell px-3 sm:px-4 lg:px-6 py-4 whitespace-nowrap">
                       <div className="flex flex-col">
@@ -1584,6 +1546,11 @@ export default function RotasPage() {
                     <td className="hidden xl:table-cell px-3 sm:px-4 lg:px-6 py-4 whitespace-nowrap">
                       <span className="text-sm font-medium text-gray-900 tabular-nums">
                         {formatCurrencyBR(getRouteNetFreightValue(route))}
+                      </span>
+                    </td>
+                    <td className="hidden 2xl:table-cell px-3 sm:px-4 lg:px-6 py-4 whitespace-nowrap">
+                      <span className="text-sm font-medium text-gray-900 tabular-nums">
+                        {formatCurrencyBR(getRouteCommissionValue(route, commissionRate))}
                       </span>
                     </td>
                     <td className="px-3 sm:px-4 lg:px-6 py-4 whitespace-nowrap">
@@ -1912,6 +1879,12 @@ export default function RotasPage() {
                     <p className="text-xs text-gray-500 mb-1">Frete Líquido</p>
                     <p className="text-sm font-medium text-gray-900">
                       {formatCurrencyBR(getRouteNetFreightValue(selectedRoute))}
+                    </p>
+                  </div>
+                  <div className="bg-gray-50 dark:bg-slate-800/60 rounded-xl p-4 border border-gray-200 dark:border-slate-700">
+                    <p className="text-xs text-gray-500 mb-1">Comissão</p>
+                    <p className="text-sm font-medium text-gray-900">
+                      {formatCurrencyBR(getRouteCommissionValue(selectedRoute, commissionRate))}
                     </p>
                   </div>
                 </div>

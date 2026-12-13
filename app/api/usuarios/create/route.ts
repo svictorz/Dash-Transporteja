@@ -20,6 +20,12 @@ function normalizeRole(value: unknown): AssignableRole | null {
   return ASSIGNABLE_ROLES.includes(value as AssignableRole) ? (value as AssignableRole) : null
 }
 
+function normalizeCommissionRate(value: unknown) {
+  if (value === undefined || value === null || value === '') return 0
+  const parsed = typeof value === 'number' ? value : Number(String(value).replace(',', '.'))
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) return null
+  return Math.round(parsed * 100) / 100
+}
 
 export async function POST(request: Request) {
   let payload: Record<string, unknown>
@@ -33,6 +39,7 @@ export async function POST(request: Request) {
   const name = normalizeName(payload.name)
   const password = typeof payload.password === 'string' ? payload.password : ''
   const role = normalizeRole(payload.role)
+  const commissionRate = normalizeCommissionRate(payload.commissionRate)
 
   if (!name) {
     return NextResponse.json({ error: 'Nome e obrigatorio' }, { status: 400 })
@@ -45,6 +52,9 @@ export async function POST(request: Request) {
   }
   if (!role) {
     return NextResponse.json({ error: 'Funcao invalida' }, { status: 400 })
+  }
+  if (commissionRate === null) {
+    return NextResponse.json({ error: 'Comissao deve estar entre 0 e 100' }, { status: 400 })
   }
 
   const serverClient = createServerClient()
@@ -111,14 +121,14 @@ export async function POST(request: Request) {
     email,
     name,
     role: role as DashboardUserRole,
-    commission_rate: 0,
+    commission_rate: role === 'comercial' ? commissionRate : 0,
     onboarding_completed: true,
   }
 
   const { data: savedProfile, error: profileError } = await admin
     .from('users')
     .upsert(profile, { onConflict: 'id' })
-    .select('id, email, name, role, created_at')
+    .select('id, email, name, role, commission_rate, created_at')
     .single()
 
   if (profileError) {

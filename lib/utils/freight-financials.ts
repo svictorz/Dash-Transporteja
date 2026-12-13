@@ -3,7 +3,7 @@ import type { Route } from '@/lib/services/routes'
 /**
  * Cálculos financeiros de frete compartilhados entre a Performance e o
  * Controle Financeiro. Fonte única de verdade para tributos, frete líquido
- * e lucro líquido, evitando divergência entre telas.
+ * e comissão, evitando divergência entre telas.
  */
 
 export const TAXES_PERCENT_OPTIONS = [0, 10, 12, 18] as const
@@ -26,6 +26,8 @@ export const SEGURO_PERCENT_CHOICES = [0.2, 0] as const
 /** Seguro padrão de todo frete novo: 0,2% sobre a NF (só o admin pode isentar). */
 export const SEGURO_PERCENT_DEFAULT = 0.2
 
+/** Comissão padrão (%) quando o vendedor não tem `commission_rate` definido. */
+export const DEFAULT_COMMISSION_RATE = 30
 
 /** Normaliza a alíquota de seguro para um dos valores aceitos (0,2 ou 0). */
 export function normalizeSeguroPercent(value: unknown): number {
@@ -130,6 +132,15 @@ export function calculateNetFreightValue(
   return Math.round((freightValue - taxesValue - driverTotal - (seguroValue ?? 0)) * 100) / 100
 }
 
+export function calculateCommissionValue(
+  netFreightValue?: number | null,
+  ratePercent?: number | null,
+): number | null {
+  if (netFreightValue == null) return null
+  const rate = (ratePercent ?? DEFAULT_COMMISSION_RATE) / 100
+  return Math.round(netFreightValue * rate * 100) / 100
+}
+
 /** Frete líquido efetivo: usa o valor gravado ou recalcula se ausente. */
 export function getRouteNetFreightValue(route: Route): number {
   const baseFreight = route.freight_value ?? route.nf_value
@@ -156,6 +167,11 @@ export function getRouteTaxesValue(route: Route): number {
   const baseFreight = route.freight_value ?? route.nf_value
   const pct = getRouteTaxesPercent(route)
   return route.taxes_value ?? calculateTaxesValue(baseFreight, pct) ?? 0
+}
+
+/** Comissão efetiva: usa o valor gravado ou recalcula a partir do líquido. */
+export function getRouteCommissionValue(route: Route, ratePercent?: number | null): number {
+  return route.commission_value ?? calculateCommissionValue(getRouteNetFreightValue(route), ratePercent) ?? 0
 }
 
 export function formatBRL(value: number): string {

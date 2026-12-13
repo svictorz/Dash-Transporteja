@@ -24,7 +24,7 @@ export function dashboardRoleLabel(role: string | null | undefined): string {
     case 'fiscal':
       return 'Fiscal'
     case 'supervisor':
-      return 'Coordenador'
+      return 'Supervisor'
     case 'operacional':
       return 'Operacional'
     case 'comercial':
@@ -58,19 +58,7 @@ export function canEditValePedagioIncluso(role: string | null | undefined): bool
 }
 
 export function canOperacionalAccessPanelPath(pathname: string | null): boolean {
-  return canSupervisorAccessPanelPath(pathname) || pathname === '/controle-operacional' || pathname?.startsWith('/controle-operacional/') === true || pathname === '/calendario' || pathname?.startsWith('/calendario/') === true
-}
-
-export function canViewOperationalControl(role: string | null | undefined): boolean {
-  return role === 'operacional' || role === 'admin' || role === 'fiscal' || role === 'financeiro'
-}
-
-export function canViewCalendar(role: string | null | undefined): boolean {
-  return role === 'admin' || role === 'financeiro' || role === 'fiscal' || role === 'operacional'
-}
-
-export function canViewBonusProgress(role: string | null | undefined): boolean {
-  return role === 'comercial' || role === 'operator' || role === 'supervisor' || role === 'coordenador'
+  return canSupervisorAccessPanelPath(pathname)
 }
 
 /** @deprecated Use isGlobalPerformanceViewer or canEditPerformance for new checks. */
@@ -79,8 +67,12 @@ export function isAdminOrFinanceiro(role: string | null | undefined): boolean {
 }
 
 /**
- * Acessa o Controle Financeiro e edita valores autorizados, inclusive seguro.
- * O banco define as permissões efetivas; isto evita oferecer ações negadas pelo RLS.
+ * Acessa o Controle Financeiro e edita tudo dentro dele — inclusive valor
+ * de seguro e status de pagamento da comissão.
+ *
+ * Espelha `public.is_admin_or_financeiro()` (migration 045) e o guard de
+ * commission_paid (migration 046). Ao mudar um, mude os outros: quem manda
+ * é o banco, isto aqui só evita oferecer na tela o que o RLS vai recusar.
  */
 export function canManageFinancials(role: string | null | undefined): boolean {
   return role === 'admin' || role === 'financeiro' || role === 'fiscal'
@@ -134,6 +126,7 @@ const SUPERVISOR_ALLOWED_PANEL_PATHS = [
   '/clientes',
   '/rotas',
   '/propostas',
+  '/calendario',
   '/performance',
   '/configuracoes',
   '/dados-pessoais',

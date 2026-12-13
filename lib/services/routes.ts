@@ -1,5 +1,4 @@
 import { supabase } from '@/lib/supabase/client'
-import { notifyRoutesChanged } from '@/lib/utils/route-change-events'
 
 /** Quando não há motorista: placeholders aceitos pelo banco para veículo/placa */
 export const ROUTE_NO_DRIVER_VEHICLE = 'A definir'
@@ -173,17 +172,16 @@ export interface UpdateRouteData {
  * Buscar todas as rotas com dados do motorista
  */
 export async function getRoutes(): Promise<Route[]> {
-  const routes = new Map<string, Route>()
-  const pageSize = 1000
-  for (let offset = 0; ; offset += pageSize) {
-    const { data, error } = await supabase.from('routes').select('*')
-      .order('pickup_date', { ascending: false }).order('id', { ascending: true })
-      .range(offset, offset + pageSize - 1)
-    if (error) throw new Error(`Erro ao buscar rotas: ${error.message}`)
-    for (const route of data ?? []) routes.set(route.id, route as Route)
-    if (!data || data.length < pageSize) break
+  const { data, error } = await supabase
+    .from('routes')
+    .select('*')
+    .order('pickup_date', { ascending: false })
+
+  if (error) {
+    throw new Error(`Erro ao buscar rotas: ${error.message}`)
   }
-  return Array.from(routes.values())
+
+  return data || []
 }
 
 /**
@@ -277,7 +275,7 @@ export async function createRoute(routeData: CreateRouteData): Promise<Route> {
   if (error) {
     throw new Error(`Erro ao criar rota: ${error.message}`)
   }
-  notifyRoutesChanged()
+
   return data
 }
 
@@ -295,7 +293,7 @@ export async function updateRoute(id: string, routeData: UpdateRouteData): Promi
   if (error) {
     throw new Error(`Erro ao atualizar rota: ${error.message}`)
   }
-  notifyRoutesChanged()
+
   return data
 }
 
@@ -311,7 +309,6 @@ export async function deleteRoute(id: string): Promise<void> {
   if (error) {
     throw new Error(`Erro ao deletar rota: ${error.message}`)
   }
-  notifyRoutesChanged()
 }
 
 /**

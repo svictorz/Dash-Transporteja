@@ -37,9 +37,8 @@ interface ManagedUser {
   email: string
   name: string | null
   role: DashboardUserRole | null
+  commission_rate: number | null
   created_at: string | null
-  high_performance: boolean
-  performance_leader: boolean
 }
 
 interface CreateUserForm {
@@ -47,6 +46,7 @@ interface CreateUserForm {
   email: string
   password: string
   role: AssignableRole
+  commissionRate: string
 }
 
 const ROLE_OPTIONS: { value: AssignableRole; label: string; icon: typeof Shield }[] = [
@@ -54,7 +54,7 @@ const ROLE_OPTIONS: { value: AssignableRole; label: string; icon: typeof Shield 
   { value: 'admin', label: 'Administrador', icon: Shield },
   { value: 'financeiro', label: 'Financeiro', icon: Wallet },
   { value: 'fiscal', label: 'Fiscal', icon: FileText },
-  { value: 'supervisor', label: 'Coordenador', icon: BarChart3 },
+  { value: 'supervisor', label: 'Supervisor', icon: BarChart3 },
   { value: 'comercial', label: 'Comercial', icon: Briefcase },
 ]
 
@@ -68,9 +68,8 @@ export default function UsuariosPage() {
   const [savingId, setSavingId] = useState<string | null>(null)
   const [savedId, setSavedId] = useState<string | null>(null)
   const [filter, setFilter] = useState<'all' | AssignableRole>('all')
+  const [commissionDraft, setCommissionDraft] = useState<Record<string, string>>({})
   const [roleDraft, setRoleDraft] = useState<Record<string, AssignableRole>>({})
-  const [highPerformanceDraft, setHighPerformanceDraft] = useState<Record<string, boolean>>({})
-  const [leaderDraft, setLeaderDraft] = useState<Record<string, boolean>>({})
   const [goalMonth, setGoalMonth] = useState(() => dashboardMonthKey(new Date()).slice(0, 7))
   const [goalDraft, setGoalDraft] = useState<Record<string, string>>({})
   const [netGoalDraft, setNetGoalDraft] = useState<Record<string, string>>({})
@@ -82,12 +81,12 @@ export default function UsuariosPage() {
     email: '',
     password: '',
     role: 'comercial',
+    commissionRate: '0',
   })
 
   const isSuperAdmin = isSuperAdminEmail(me?.email)
   const isAdmin = me?.role === 'admin'
   const isAuthorized = isSuperAdmin || isAdmin
-  const canAssignRoles = isAuthorized
   const canManageExistingUsers = isSuperAdmin
   const { goals, loading: goalsLoading, error: goalsError, refresh: refreshGoals } =
     useMonthlySalesGoals(isAdmin ? me?.id ?? null : null, `${goalMonth}-01`, true)
@@ -119,16 +118,11 @@ export default function UsuariosPage() {
       try {
         setLoading(true)
         setError(null)
-        let { data, error: err } = await supabase
+        const { data, error: err } = await supabase
           .from('users')
-          .select('id, email, name, role, high_performance, performance_leader, created_at')
+          .select('id, email, name, role, commission_rate, created_at')
           .order('created_at', { ascending: false })
 
-        if (err && /high_performance|performance_leader/i.test(err.message)) {
-          const legacy = await supabase.from('users').select('id, email, name, role, created_at').order('created_at', { ascending: false })
-          data = legacy.data?.map(user => ({ ...user, high_performance: false, performance_leader: false })) ?? null
-          err = legacy.error
-        }
         if (err) throw new Error(err.message)
         if (cancelled) return
         setUsers((data as ManagedUser[]) ?? [])
@@ -183,10 +177,11 @@ export default function UsuariosPage() {
   const handleSaveUser = async (target: ManagedUser) => {
     if (savingId) return
     const currentRole = (target.role as string) === 'operator' ? 'comercial' : target.role
-    const newRole = canAssignRoles ? roleDraft[target.id] : undefined
+    const newRole = canManageExistingUsers ? roleDraft[target.id] : undefined
     const roleChanged = newRole !== undefined && newRole !== currentRole
-    const highPerformance = canAssignRoles ? highPerformanceDraft[target.id] : undefined
-    const performanceLeader = canAssignRoles ? leaderDraft[target.id] : undefined
+    const rawCommission = canManageExistingUsers ? commissionDraft[target.id] : undefined
+    const commissionRate = rawCommission === undefined ? undefined : Number(rawCommission.replace(',', '.'))
+    const roundedCommission = commissionRate === undefined ? undefined : Math.round(commissionRate * 100) / 100
     const existingGoal = goals.find(goal => goal.user_id === target.id && goal.month === `${goalMonth}-01`)
     const rawGoal = isAdmin ? goalDraft[target.id] : undefined
     const rawNetGoal = isAdmin ? netGoalDraft[target.id] : undefined
@@ -199,6 +194,10 @@ export default function UsuariosPage() {
     setError(null)
     setSavedId(null)
     // Validate every pending field before sending either request.
+    if (rawCommission !== undefined && (!rawCommission.trim() || !Number.isFinite(commissionRate) || commissionRate! < 0 || commissionRate! > 100)) {
+      setError('Informe uma comissão válida entre 0 e 100%.')
+      return
+    }
     if (goalChanged && (!Number.isFinite(amount) || amount! <= 0 || amount! > 999999999999.99)) {
       setError('Informe uma meta mensal válida, maior que zero.')
       return
@@ -215,30 +214,27 @@ export default function UsuariosPage() {
       setError('O proprietário do sistema não pode deixar de ser administrador.')
       return
     }
-    const highPerformanceChanged = highPerformance !== undefined && highPerformance !== target.high_performance
-    const leaderChanged = performanceLeader !== undefined && performanceLeader !== target.performance_leader
-    if (!roleChanged && !highPerformanceChanged && !leaderChanged && !goalChanged) return
+    const commissionChanged = roundedCommission !== undefined && roundedCommission !== (target.commission_rate ?? 30)
+    if (!roleChanged && !commissionChanged && !goalChanged) return
 
     setSavingId(target.id)
     let profileSaved = false
     try {
-      if (roleChanged || highPerformanceChanged || leaderChanged) {
+      if (roleChanged || commissionChanged) {
         const res = await fetch('/api/usuarios/update', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             userId: target.id,
             ...(roleChanged ? { role: newRole } : {}),
-            ...(highPerformanceChanged ? { highPerformance } : {}),
-            ...(leaderChanged ? { performanceLeader } : {}),
+            ...(commissionChanged ? { commissionRate: roundedCommission } : {}),
           }),
         })
         const body = await res.json()
         if (!res.ok) throw new Error(body.error || 'Erro ao salvar alterações do usuário')
         setUsers(previous => previous.map(user => user.id === target.id ? { ...user, ...body.user } : user))
         setRoleDraft(previous => { const next = { ...previous }; delete next[target.id]; return next })
-        setHighPerformanceDraft(previous => { const next = { ...previous }; delete next[target.id]; return next })
-        setLeaderDraft(previous => { const next = { ...previous }; delete next[target.id]; return next })
+        setCommissionDraft(previous => { const next = { ...previous }; delete next[target.id]; return next })
         profileSaved = true
       }
       if (goalChanged) {
@@ -250,7 +246,7 @@ export default function UsuariosPage() {
       setSavedId(target.id)
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Erro ao salvar alterações do usuário.'
-      setError(`${target.name || target.email}: ${profileSaved ? 'Alterações de permissão salvas. A meta não foi salva; tente novamente. ' : ''}${message}`)
+      setError(`${target.name || target.email}: ${profileSaved ? 'Alterações de permissão/comissão salvas. A meta não foi salva; tente novamente. ' : ''}${message}`)
     } finally {
       setSavingId(null)
       if (profileSaved && roleChanged && me?.id === target.id) {
@@ -309,6 +305,7 @@ export default function UsuariosPage() {
       email: '',
       password: '',
       role: isSuperAdmin ? 'admin' : 'comercial',
+      commissionRate: '0',
     })
     setCreateError(null)
   }
@@ -332,6 +329,7 @@ export default function UsuariosPage() {
           email: createForm.email,
           password: createForm.password,
           role: createForm.role,
+          commissionRate: createForm.role === 'comercial' ? createForm.commissionRate : 0,
         }),
       })
       const body = await res.json()
@@ -369,7 +367,7 @@ export default function UsuariosPage() {
           <p className="text-sm text-gray-600 mt-1 max-w-2xl">
             Defina o nível de acesso de cada conta. <strong>Comercial</strong> vê apenas os
             próprios fretes, rotas e performance. <strong>Financeiro</strong> e
-            <strong> Administrador</strong> veem tudo. <strong>Coordenador</strong> vê Performance global sem editar.
+            <strong> Administrador</strong> veem tudo. <strong>Supervisor</strong> vê Performance global sem editar.
             {' '}<strong>Operacional</strong> edita somente campos financeiros e dados do motorista na Performance.
           </p>
         </div>
@@ -384,8 +382,8 @@ export default function UsuariosPage() {
           </button>
           <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 max-w-md">
             {canManageExistingUsers
-              ? 'Administradores atribuem cargos e configuram os dashboards. Somente o super admin remove acessos.'
-              : 'Administradores podem criar usuários, atribuir cargos e configurar os dashboards.'}
+              ? 'Super admin cria usuarios, altera permissoes e remove acessos existentes.'
+              : 'Admins podem criar usuários e editar metas. Permissões e remoção de acessos ficam restritas ao super admin.'}
           </div>
         </div>
       </header>
@@ -395,7 +393,7 @@ export default function UsuariosPage() {
         <SummaryCard label="Administradores" value={counts.admin} icon={Shield} tone="rose" />
         <SummaryCard label="Financeiro" value={counts.financeiro} icon={Wallet} tone="amber" />
         <SummaryCard label="Fiscal" value={counts.fiscal} icon={FileText} tone="emerald" />
-        <SummaryCard label="Coordenadores" value={counts.supervisor} icon={BarChart3} tone="slate" />
+        <SummaryCard label="Supervisores" value={counts.supervisor} icon={BarChart3} tone="slate" />
         <SummaryCard label="Operacional" value={counts.operacional} icon={Briefcase} tone="slate" />
         <SummaryCard label="Comerciais" value={counts.comercial} icon={Briefcase} tone="sky" />
       </div>
@@ -471,9 +469,9 @@ export default function UsuariosPage() {
                 <tr>
                   <th className="px-4 py-3 font-semibold">Usuário</th>
                   <th className="px-4 py-3 font-semibold">Permissão</th>
+                  <th className="px-4 py-3 font-semibold whitespace-nowrap">% Comissão</th>
                   <th className="px-4 py-3 font-semibold whitespace-nowrap">Meta mensal</th>
                   <th className="px-4 py-3 font-semibold whitespace-nowrap">Meta lucro líquido</th>
-                  <th className="px-4 py-3 font-semibold">Dashboards</th>
                   <th className="px-4 py-3 font-semibold">Ações</th>
                 </tr>
               </thead>
@@ -503,9 +501,8 @@ export default function UsuariosPage() {
                     const monthlyGoal = goals.find(goal => goal.user_id === u.id && goal.month === `${goalMonth}-01`)
                     const selectedRole = roleDraft[u.id] ?? currentRole
                     const hasChanges =
-                      (canAssignRoles && selectedRole !== currentRole) ||
-                      (canAssignRoles && highPerformanceDraft[u.id] !== undefined && highPerformanceDraft[u.id] !== u.high_performance) ||
-                      (canAssignRoles && leaderDraft[u.id] !== undefined && leaderDraft[u.id] !== u.performance_leader) ||
+                      (canManageExistingUsers && selectedRole !== currentRole) ||
+                      (canManageExistingUsers && commissionDraft[u.id] !== undefined && commissionDraft[u.id] !== String(u.commission_rate ?? 30)) ||
                       (isAdmin && goalDraft[u.id] !== undefined && goalDraft[u.id] !== (monthlyGoal?.amount.toString() ?? '')) ||
                       (isAdmin && netGoalDraft[u.id] !== undefined && netGoalDraft[u.id] !== (monthlyGoal?.net_amount?.toString() ?? ''))
                     return (
@@ -535,15 +532,37 @@ export default function UsuariosPage() {
                           <select
                             aria-label={`Permissão de ${u.name || u.email}`}
                             value={selectedRole ?? ''}
-                            disabled={!canAssignRoles || savingId !== null || isOwner}
+                            disabled={!canManageExistingUsers || savingId !== null || isOwner}
                             onChange={event => { setRoleDraft(previous => ({ ...previous, [u.id]: event.target.value as AssignableRole })); setSavedId(null) }}
                             className="w-40 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-slate-800/40 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-500 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100 dark:disabled:bg-slate-800"
-                            title={!canAssignRoles ? 'Apenas administradores podem atribuir cargos' : isOwner ? 'O proprietário deve permanecer administrador' : undefined}
+                            title={!canManageExistingUsers ? 'Apenas o super admin pode alterar permissões existentes' : undefined}
                           >
                             {!currentRole && <option value="" disabled>Sem acesso</option>}
                             {currentRole === 'driver' && <option value="driver" disabled>Motorista</option>}
-                            {createRoleOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                            {ROLE_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
                           </select>
+                        </td>
+                        <td className="px-4 py-3">
+                          {(currentRole === 'comercial' || selectedRole === 'comercial') ? (
+                            <div className="flex items-center gap-1.5">
+                              <div className="relative w-20">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={100}
+                                  step={0.5}
+                                  disabled={!canManageExistingUsers || savingId !== null}
+                                  value={commissionDraft[u.id] ?? String(u.commission_rate ?? 30)}
+                                  onChange={event => { setCommissionDraft(previous => ({ ...previous, [u.id]: event.target.value })); setSavedId(null) }}
+                                  aria-label={`Comissão de ${u.name || u.email}`}
+                                  className="w-full pr-5 pl-2 py-1.5 rounded-lg border border-gray-300 bg-white text-gray-900 text-sm focus:outline-none focus:ring-2 focus:ring-slate-800/40 text-right disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed"
+                                />
+                                <Percent className="absolute right-1.5 top-1/2 -translate-y-1/2 w-3 h-3 text-gray-400 pointer-events-none" />
+                              </div>
+                            </div>
+                          ) : (
+                            <span className="text-gray-400 text-sm">—</span>
+                          )}
                         </td>
                         <td className="px-4 py-3">
                           {currentRole && currentRole !== 'driver' ? (
@@ -576,30 +595,6 @@ export default function UsuariosPage() {
                               />
                             </div>
                           ) : <span className="text-gray-400">—</span>}
-                        </td>
-                        <td className="px-4 py-3">
-                          {currentRole === 'comercial' || selectedRole === 'comercial' ? (
-                            <div className="flex flex-col gap-2 text-xs">
-                              <label className="inline-flex items-center gap-2 whitespace-nowrap">
-                                <input
-                                  type="checkbox"
-                                  checked={highPerformanceDraft[u.id] ?? u.high_performance}
-                                  disabled={!canAssignRoles || savingId !== null || isOwner}
-                                  onChange={event => { setHighPerformanceDraft(previous => ({ ...previous, [u.id]: event.target.checked })); setSavedId(null) }}
-                                />
-                                Alta performance
-                              </label>
-                              <label className="inline-flex items-center gap-2 whitespace-nowrap">
-                                <input
-                                  type="checkbox"
-                                  checked={leaderDraft[u.id] ?? u.performance_leader}
-                                  disabled={!canAssignRoles || savingId !== null || isOwner}
-                                  onChange={event => { setLeaderDraft(previous => ({ ...previous, [u.id]: event.target.checked })); setSavedId(null) }}
-                                />
-                                ⭐ Líder
-                              </label>
-                            </div>
-                          ) : <span className="text-gray-400 text-sm">—</span>}
                         </td>
                         <td className="px-4 py-3">
                           <div className="flex items-center gap-2 flex-wrap">
@@ -787,6 +782,20 @@ function CreateUserModal({
             </div>
           </div>
 
+          {form.role === 'comercial' && (
+            <label className="block space-y-1.5 text-sm font-medium text-gray-700 dark:text-slate-200">
+              Comissao (%)
+              <input
+                type="number"
+                min={0}
+                max={100}
+                step={0.5}
+                value={form.commissionRate}
+                onChange={(e) => onChange({ ...form, commissionRate: e.target.value })}
+                className="w-full rounded-xl border border-gray-300 bg-white px-3 py-2.5 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-slate-800/40 dark:bg-slate-950 dark:text-white dark:border-slate-600"
+              />
+            </label>
+          )}
 
           <div className="flex flex-col-reverse gap-2 pt-2 sm:flex-row sm:justify-end">
             <button

@@ -50,9 +50,8 @@ export default function LoginPage() {
    * no console do desenvolvedor.
    */
   const GENERIC_AUTH_ERROR = 'E-mail ou senha incorretos. Verifique e tente novamente.'
-  const SERVICE_AUTH_ERROR = 'O serviço de acesso está temporariamente indisponível. Tente novamente em instantes.'
 
-  const RATE_KEY = 'login:credential-attempts:v2'
+  const RATE_KEY = 'login:attempts'
   const RATE_LIMIT = 8
   const RATE_WINDOW_MS = 15 * 60 * 1000 // 15 minutos
   const RATE_BLOCK_MS = 5 * 60 * 1000 // bloqueio de 5 min após exceder
@@ -128,23 +127,15 @@ export default function LoginPage() {
       if (authError) {
         // Log apenas o código/metadados, NÃO o objeto inteiro
         console.error('login_failed', { code: authError.code ?? authError.status })
-        if (authError.code === 'invalid_credentials') {
-          const next: RateState = {
-            count: rate.count + 1,
-            firstAt: rate.firstAt || Date.now(),
-          }
-          if (next.count >= RATE_LIMIT) {
-            next.blockedUntil = Date.now() + RATE_BLOCK_MS
-          }
-          writeRate(next)
-          setError(GENERIC_AUTH_ERROR)
-        } else if (authError.code === 'email_not_confirmed') {
-          setError('Confirme seu e-mail antes de entrar.')
-        } else if (authError.status === 429 || authError.code === 'over_request_rate_limit') {
-          setError('Muitas tentativas de acesso. Aguarde alguns minutos e tente novamente.')
-        } else {
-          setError(SERVICE_AUTH_ERROR)
+        const next: RateState = {
+          count: rate.count + 1,
+          firstAt: rate.firstAt || Date.now(),
         }
+        if (next.count >= RATE_LIMIT) {
+          next.blockedUntil = Date.now() + RATE_BLOCK_MS
+        }
+        writeRate(next)
+        setError(GENERIC_AUTH_ERROR)
         setIsLoading(false)
         return
       }
@@ -161,7 +152,7 @@ export default function LoginPage() {
       }
     } catch (err: unknown) {
       console.error('login_unexpected_error', err instanceof Error ? err.name : 'unknown')
-      setError(SERVICE_AUTH_ERROR)
+      setError(GENERIC_AUTH_ERROR)
       setIsLoading(false)
     }
   }
