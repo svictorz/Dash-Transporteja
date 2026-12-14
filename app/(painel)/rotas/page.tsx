@@ -26,6 +26,7 @@ import { useAuthState } from '@/lib/hooks/useAuthState'
 import { useCurrentUser } from '@/lib/hooks/useCurrentUser'
 import { useDebouncedRouteDistance } from '@/lib/hooks/useDebouncedRouteDistance'
 import { equalsFold } from '@/lib/utils/strings'
+import { companyNameMatches } from '@/lib/utils/company-name-match'
 import {
   SEGURO_PERCENT_CHOICES,
   SEGURO_PERCENT_DEFAULT,
@@ -197,6 +198,7 @@ export default function RotasPage() {
   const [commissionToggleRouteId, setCommissionToggleRouteId] = useState<string | null>(null)
   
   const [companyInput, setCompanyInput] = useState('')
+  const [companyNameCandidates, setCompanyNameCandidates] = useState<Client[]>([])
   const [companyLookup, setCompanyLookup] = useState<{ kind: 'idle' | 'loading' | 'existing' | 'new' | 'error'; cnpj: string; message?: string }>({ kind: 'idle', cnpj: '' })
   const companyLookupSequence = useRef(0)
   
@@ -237,6 +239,13 @@ export default function RotasPage() {
     taxesPercent: '18',
     seguroPercent: String(SEGURO_PERCENT_DEFAULT),
   })
+  const routeObservationTextareaRef = useRef<HTMLTextAreaElement>(null)
+  useEffect(() => {
+    const textarea = routeObservationTextareaRef.current
+    if (!textarea) return
+    textarea.style.height = 'auto'
+    textarea.style.height = `${Math.max(112, textarea.scrollHeight)}px`
+  }, [formData.observation, showCreateModal, showEditModal])
   const [originCEP, setOriginCEP] = useState('')
   const [destinationCEP, setDestinationCEP] = useState('')
 
@@ -414,6 +423,7 @@ export default function RotasPage() {
       (!!route.company_email && equalsFold(c.email, route.company_email))
     )
     setCompanyInput(client?.company_name || route.company_name || '')
+    setCompanyNameCandidates([])
     companyLookupSequence.current += 1
     setCompanyLookup({
       kind: route.company_cnpj ? 'existing' : 'idle',
@@ -651,6 +661,7 @@ export default function RotasPage() {
     if (digits === formData.companyCnpj.replace(/\D/g, '')) return
     companyLookupSequence.current += 1
     setCompanyInput('')
+    setCompanyNameCandidates([])
     setCompanyLookup({ kind: 'idle', cnpj: digits })
     setFormData((previous) => ({
       ...previous,
@@ -659,6 +670,31 @@ export default function RotasPage() {
       companyPhone: '',
       companyEmail: '',
     }))
+  }
+
+  const selectCompanyByName = (client: Client) => {
+    const digits = client.cnpj?.replace(/\D/g, '') || ''
+    setCompanyInput(client.company_name)
+    setFormData(previous => ({ ...previous, companyCnpj: digits ? formatCNPJDisplay(digits) : '', companyResponsible: client.responsible || '', companyPhone: client.whatsapp || '', companyEmail: client.email || '' }))
+    setCompanyLookup(digits ? { kind: 'existing', cnpj: digits } : { kind: 'idle', cnpj: '', message: 'Empresa sem CNPJ no cadastro. Informe o CNPJ antes de salvar.' })
+    setCompanyNameCandidates([])
+  }
+
+  const lookupCompanyByName = async () => {
+    if (companyInput.trim().split(/\s+/).length < 2) {
+      setCompanyLookup(previous => ({ ...previous, message: 'Digite os dois primeiros nomes da empresa.' }))
+      return
+    }
+    try {
+      const matches = companyNameMatches(await getClients(), companyInput)
+      if (matches.length === 1) selectCompanyByName(matches[0])
+      else {
+        setCompanyNameCandidates(matches)
+        setCompanyLookup(previous => ({ ...previous, message: matches.length ? 'Selecione a empresa encontrada pelo nome.' : 'Empresa não encontrada pelos dois primeiros nomes.' }))
+      }
+    } catch {
+      setCompanyLookup(previous => ({ ...previous, message: 'Não foi possível buscar a empresa pelo nome.' }))
+    }
   }
 
   // Evita cadastrar um cliente isolado na prévia caso as colunas do frete
@@ -1002,7 +1038,9 @@ export default function RotasPage() {
         ...(canChangeTollInclusion
           ? { vale_pedagio_incluso: formData.valePedagioIncluso === 'true' }
           : {}),
-        observation: formData.observation.trim() || null,
+        ...(formData.observation !== (editingRoute.observation || '')
+          ? { observation: formData.observation.trim() || null }
+          : {}),
         estimated_delivery: estimatedDelivery,
         pickup_date: pickupDate,
         status: editingRoute.status,
@@ -1156,10 +1194,11 @@ export default function RotasPage() {
             {companyLookup.kind === 'loading' ? 'Consultando clientes...' : companyLookup.kind === 'existing' ? 'Empresa encontrada no seu cadastro.' : companyLookup.message || 'Informe o CNPJ e clique em Buscar empresa.'}
           </p>
         </div>
-        <label className="block text-sm font-semibold text-gray-900">
+        <div className="block text-sm font-semibold text-gray-900">
           <span className="mb-2 block">Nome da empresa <span className="text-red-500">*</span></span>
-          <input type="text" value={companyInput} readOnly={companyLookup.kind === 'existing'} onChange={(event) => setCompanyInput(event.target.value)} className="w-full rounded-lg border border-gray-300 bg-gray-50 px-4 py-3 text-gray-900 focus:outline-none focus:ring-2 focus:ring-slate-800 read-only:bg-slate-100 read-only:text-slate-900" placeholder="Nome da empresa" />
-        </label>
+          <div className="flex gap-2"><input type="text" aria-label="Nome da empresa" value={companyInput} readOnly={companyLookup.kind === 'existing'} onChange={(event) => { setCompanyInput(event.target.value); setCompanyNameCandidates([]) }} className="min-w-0 flex-1 rounded-lg border border-gray-300 bg-gray-50 px-4 py-3 text-gray-900 focus:outline-none focus:ring-2 focus:ring-slate-800 read-only:bg-slate-100 read-only:text-slate-900" placeholder="Dois primeiros nomes da empresa" /><button type="button" aria-label="Buscar empresa pelo nome" title="Buscar empresa pelo nome" onClick={() => void lookupCompanyByName()} className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white hover:bg-blue-700"><Search className="h-5 w-5" /></button></div>
+          {companyNameCandidates.length > 0 && <div className="mt-2 max-h-40 overflow-y-auto rounded-lg border border-gray-200 bg-white">{companyNameCandidates.map(client => <button key={client.id} type="button" onClick={() => selectCompanyByName(client)} className="block w-full border-b border-gray-100 px-3 py-2 text-left text-sm hover:bg-blue-50">{client.company_name}{client.cnpj ? ` · ${client.cnpj}` : ''}</button>)}</div>}
+        </div>
       </div>
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         <label className="block text-sm font-semibold text-gray-900">
@@ -1285,7 +1324,7 @@ export default function RotasPage() {
           <h3 id="route-other-heading" className="mb-4 text-sm font-semibold text-gray-900">Observação</h3>
           <label className="block text-sm font-semibold text-gray-900">
             <span className="sr-only">Observação</span>
-            <textarea rows={3} value={formData.observation} onChange={(event) => setFormData({ ...formData, observation: event.target.value })} className={`${inputClass} resize-y`} placeholder="Informações adicionais do frete" />
+            <textarea ref={routeObservationTextareaRef} rows={4} value={formData.observation} onChange={(event) => setFormData({ ...formData, observation: event.target.value })} className={`${inputClass} min-h-28 resize-y overflow-hidden`} placeholder="Informações adicionais do frete" />
           </label>
         </section>
       </div>
@@ -1895,7 +1934,7 @@ export default function RotasPage() {
               <div className="py-5">
                 <h3 className="mb-4 text-sm font-bold uppercase tracking-wider text-gray-900 dark:text-slate-100">Observação</h3>
                 <div className="rounded-xl border border-gray-200 bg-gray-50 p-4 dark:border-slate-700 dark:bg-slate-800/60">
-                  <p className="whitespace-pre-wrap text-sm font-medium text-gray-900">{selectedRoute.observation || '—'}</p>
+                  <p className="whitespace-pre-wrap break-words text-sm font-medium text-gray-900 dark:text-slate-100">{selectedRoute.observation || '—'}</p>
                 </div>
               </div>
 

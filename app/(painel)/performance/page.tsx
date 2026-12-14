@@ -30,7 +30,8 @@ import {
 } from 'lucide-react'
 import type { Route } from '@/lib/services/routes'
 import { formatCNPJDisplay } from '@/lib/services/cnpj'
-import { getClients } from '@/lib/services/clients'
+import { getClients, type Client } from '@/lib/services/clients'
+import { companyNameMatches } from '@/lib/utils/company-name-match'
 import { validateCNPJ } from '@/lib/utils/validation'
 import { supabase } from '@/lib/supabase/client'
 import CEPInput from '@/components/transporteja/CEPInput'
@@ -515,6 +516,14 @@ export default function PerformancePage() {
   const [removingDocumentPath, setRemovingDocumentPath] = useState<string | null>(null)
   const [savingObservation, setSavingObservation] = useState(false)
   const [editingObservationValue, setEditingObservationValue] = useState('')
+  const observationTextareaRef = useRef<HTMLTextAreaElement>(null)
+  const [perfCompanyNameCandidates, setPerfCompanyNameCandidates] = useState<Client[]>([])
+  useEffect(() => {
+    const textarea = observationTextareaRef.current
+    if (!textarea) return
+    textarea.style.height = 'auto'
+    textarea.style.height = `${Math.max(112, textarea.scrollHeight)}px`
+  }, [editingObservationValue, selectedPerfRoute?.id])
   const [savingFinancial, setSavingFinancial] = useState(false)
   const [editingFields, setEditingFields] = useState({
     cteValue: '',
@@ -643,6 +652,7 @@ export default function PerformancePage() {
     setPerfOriginCep('')
     setPerfDestinationCep('')
     setPerfCompanyLookupMessage('')
+    setPerfCompanyNameCandidates([])
 
     let cancelled = false
     setDocuments(EMPTY_DOCUMENTS)
@@ -986,6 +996,11 @@ export default function PerformancePage() {
     if (!selectedPerfRoute || !canManagePerfModal) return
     try {
       setSavingObservation(true)
+      const { data: current, error: readError } = await supabase.from('routes').select('observation').eq('id', selectedPerfRoute.id).single()
+      if (readError) throw new Error(readError.message)
+      if ((current.observation ?? '') !== (selectedPerfRoute.observation ?? '')) {
+        throw new Error('Esta observação foi atualizada por outra pessoa. Copie seu texto e reabra o frete antes de salvar.')
+      }
       const { data, error: updateError } = await supabase.rpc('update_route_observation', {
         p_route_id: selectedPerfRoute.id,
         p_observation: editingObservationValue,
@@ -1083,6 +1098,26 @@ export default function PerformancePage() {
     } catch { setPerfCompanyLookupMessage('Não foi possível consultar os clientes. Tente novamente.') }
     finally { setSearchingPerfCompany(false) }
   }, [editingFreightInfoFields.companyCnpj])
+
+  const selectPerfCompanyByName = (client: Client) => {
+    setEditingFreightInfoFields(previous => ({ ...previous, companyCnpj: client.cnpj ? formatCNPJDisplay(client.cnpj) : '', companyName: client.company_name, companyResponsible: client.responsible || '', companyPhone: client.whatsapp || '', companyEmail: client.email || '' }))
+    setPerfCompanyNameCandidates([])
+    setPerfCompanyLookupMessage('Empresa encontrada no cadastro.')
+  }
+
+  const handleSearchPerfCompanyByName = async () => {
+    if (editingFreightInfoFields.companyName.trim().split(/\s+/).length < 2) { setPerfCompanyLookupMessage('Digite os dois primeiros nomes da empresa.'); return }
+    try {
+      setSearchingPerfCompany(true)
+      const matches = companyNameMatches(await getClients(), editingFreightInfoFields.companyName)
+      if (matches.length === 1) selectPerfCompanyByName(matches[0])
+      else {
+        setPerfCompanyNameCandidates(matches)
+        setPerfCompanyLookupMessage(matches.length ? 'Selecione a empresa encontrada pelo nome.' : 'Empresa não encontrada pelos dois primeiros nomes.')
+      }
+    } catch { setPerfCompanyLookupMessage('Não foi possível consultar os clientes. Tente novamente.') }
+    finally { setSearchingPerfCompany(false) }
+  }
 
   const handleSaveFinancialFields = useCallback(async () => {
     if (!selectedPerfRoute || !canEditOperationalFields) return
@@ -1861,7 +1896,7 @@ export default function PerformancePage() {
                   <PerfEditBlock {...perfBlockProps('company', 'Empresa', canManagePerfModal)}>
                     <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                       <div><div className="flex items-end gap-2">{perfInfoInput('company', 'companyCnpj', 'CNPJ da empresa')}<button type="button" aria-label="Buscar empresa pelo CNPJ" title="Buscar empresa pelo CNPJ" onClick={() => void handleSearchPerfCompany()} disabled={activePerfBlock !== 'company' || searchingPerfCompany} className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white disabled:opacity-50">{searchingPerfCompany ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}</button></div>{perfCompanyLookupMessage && <p role="status" className="mt-1 text-xs text-gray-600">{perfCompanyLookupMessage}</p>}</div>
-                      {perfInfoInput('company', 'companyName', 'Nome da empresa')}
+                      <div><div className="flex items-end gap-2"><div className="min-w-0 flex-1">{perfInfoInput('company', 'companyName', 'Nome da empresa')}</div><button type="button" aria-label="Buscar empresa pelo nome" title="Buscar empresa pelo nome" onClick={() => void handleSearchPerfCompanyByName()} disabled={activePerfBlock !== 'company' || searchingPerfCompany} className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white disabled:opacity-50"><Search className="h-4 w-4" /></button></div>{perfCompanyNameCandidates.length > 0 && <div className="mt-2 max-h-40 overflow-y-auto rounded-lg border border-gray-200 bg-white">{perfCompanyNameCandidates.map(client => <button key={client.id} type="button" onClick={() => selectPerfCompanyByName(client)} className="block w-full border-b border-gray-100 px-3 py-2 text-left text-sm hover:bg-blue-50">{client.company_name}{client.cnpj ? ` · ${client.cnpj}` : ''}</button>)}</div>}</div>
                     </div>
                     <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
                       {perfInfoInput('company', 'companyResponsible', 'Nome do responsável')}
@@ -1950,7 +1985,7 @@ export default function PerformancePage() {
                   </PerfEditBlock>
 
                   <PerfEditBlock {...perfBlockProps('observation', 'Observação', canManagePerfModal)}>
-                    <textarea aria-label="Observação" value={editingObservationValue} onChange={(e) => setEditingObservationValue(e.target.value)} disabled={activePerfBlock !== 'observation' || savingObservation} rows={3} className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm disabled:bg-gray-100 sm:col-span-2" />
+                    <textarea ref={observationTextareaRef} aria-label="Observação" value={editingObservationValue} onChange={(e) => setEditingObservationValue(e.target.value)} disabled={activePerfBlock !== 'observation' || savingObservation} rows={4} className="min-h-28 w-full resize-y overflow-hidden rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm disabled:bg-gray-100 sm:col-span-2" />
                   </PerfEditBlock>
 
                   <div className="rounded-xl border border-gray-200 bg-gray-50 p-4">
