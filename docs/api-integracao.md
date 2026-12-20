@@ -17,6 +17,8 @@ As listas aceitam `page` (começa em 1) e `limit` (1 a 100; padrão 50). Fretes,
 
 Em fretes e clientes, `created_by_user_id` corresponde ao `id` da lista de usuários. Na resposta de imagens, `frete_created_by_user_id` identifica quem cadastrou o frete. Esses campos não identificam quem fez a última edição ou enviou cada anexo; o banco atual não registra essa autoria individual na API. Registros antigos podem ter `created_by_user_id` vazio.
 
+`GET /usuarios` também retorna `role`, o cargo atual do usuário. O cliente da API deve tratar cargos desconhecidos como sem privilégio até que sejam mapeados explicitamente.
+
 ```bash
 curl -H 'Authorization: Bearer SUA_CHAVE' \
   'https://app.jcntransportes.com/api/integracao/v1/fretes?page=1&limit=50'
