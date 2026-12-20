@@ -19,7 +19,7 @@ curl -H 'Authorization: Bearer SUA_CHAVE' \
   'https://app.jcntransportes.com/api/integracao/v1/fretes?page=1&limit=50'
 ```
 
-As URLs de imagem são links temporários de 10 minutos para o bucket privado `checkin-photos`; use `url_expira_em` para saber quando consultar a API novamente. A API não dá acesso ao bucket `avatars` nem permite modificar o Supabase.
+As URLs de imagem geradas pela API valem por 10 minutos; use `url_expira_em` para saber quando consultar novamente. No Supabase usado atualmente pelo app, o bucket `checkin-photos` é público, portanto arquivos cujo caminho já seja conhecido também podem ser abertos diretamente pelo Storage. A API não lista o bucket `avatars` nem permite modificar o Supabase.
 
 ## Configuração na VPS
 
