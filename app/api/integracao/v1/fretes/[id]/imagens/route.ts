@@ -16,7 +16,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
   const client = integrationClient()
   if (!client) return integrationJson({ error: 'Banco de dados não configurado.' }, 503)
 
-  const { data: route, error: routeError } = await client.from('routes').select('id').eq('id', params.id).maybeSingle()
+  const { data: route, error: routeError } = await client.from('routes').select('id,created_by_user_id').eq('id', params.id).maybeSingle()
   if (routeError) return integrationJson({ error: 'Não foi possível consultar o frete.' }, 502)
   if (!route) return integrationJson({ error: 'Frete não encontrado.' }, 404)
 
@@ -41,5 +41,5 @@ export async function GET(request: Request, { params }: { params: { id: string }
     url_expira_em: new Date(Date.now() + SIGNED_URL_SECONDS * 1000).toISOString(),
     criado_em: item.created_at,
   }))
-  return integrationJson({ data: dataWithUrls, pagination: { page: pagination.page, limit: pagination.limit, has_more: entries.length > pagination.limit } })
+  return integrationJson({ frete_created_by_user_id: route.created_by_user_id, data: dataWithUrls, pagination: { page: pagination.page, limit: pagination.limit, has_more: entries.length > pagination.limit } })
 }

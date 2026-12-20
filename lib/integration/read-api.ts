@@ -43,7 +43,7 @@ export function integrationPage(url: string) {
   return { page, limit, updatedSince: updatedSince ? new Date(updatedSince).toISOString() : null }
 }
 
-export async function listIntegrationTable(request: Request, table: 'routes' | 'clients', columns: string) {
+export async function listIntegrationTable(request: Request, table: 'routes' | 'clients' | 'users', columns: string) {
   const denied = authorizeIntegration(request)
   if (denied) return denied
   const pagination = integrationPage(request.url)
