@@ -7,6 +7,7 @@ import { legacyDashboardRewrite } from '@/lib/constants/painel-routes'
  * Limites por endpoint. Subiu o `count` → 429.
  */
 const API_RATE_LIMITS: { prefix: string; limit: number; windowMs: number }[] = [
+  { prefix: '/api/integracao/v1/', limit: 120, windowMs: 60_000 },
   // Consulta serviços externos (Nominatim/OSRM): mais sensível
   { prefix: '/api/rotas/distancia', limit: 30, windowMs: 60_000 },
 ]
