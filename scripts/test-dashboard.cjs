@@ -15,6 +15,7 @@ function load(file) {
 }
 const { buildDashboardMetrics, dashboardPeriodRange, monthlyGoalProgress, dashboardVariation } = load('lib/utils/dashboard-metrics.ts')
 const { formatFreightShare } = load('lib/utils/freight-financials.ts')
+const { summarizePerformanceRoutes } = load('lib/utils/performance-summary.ts')
 const route = (id, overrides = {}) => ({ id: String(id), freight_id: id, created_by_user_id: 'seller', status: 'delivered', pickup_date: '2026-11-07', created_at: `2026-11-07T12:${String(id).padStart(2, '0')}:00Z`, freight_value: 1000, driver_value: 300, vale_pedagio: 50, vale_pedagio_incluso: false, financial_calculation_version: 2, taxes_percent: 18, seguro_percent: 0, ...overrides })
 const now = new Date(2026, 10, 7, 12)
 const routes = [route(1), route(2, { created_by_user_id: 'other', freight_value: 999999 }), route(3, { pickup_date: '2026-10-07', freight_value: 2000 }), route(4, { pickup_date: '2026-11-01', financial_calculation_version: 1, driver_value: 400, net_freight_value: 444, commission_value: 123 }), route(5, { pickup_date: '', estimated_delivery: '2026-11-03', freight_value: 500 }), route(6, { pickup_date: '', estimated_delivery: '', freight_value: 42 })]
@@ -82,4 +83,23 @@ assert.equal(monthlyGoalProgress(12500, 10000).remaining, 0)
 assert.equal(monthlyGoalProgress(0, null).percentage, null)
 assert.equal(monthlyGoalProgress(0, 0).remaining, null)
 assert.equal(formatFreightShare(metrics.current.drivers, metrics.current.freight), '44%')
+const activeFreight = route(80, { freight_value: 2500, nf_value: 4000, taxes_value: 450, commission_value: 300, distance_km: 100 })
+const cancelledFreight = route(81, { status: 'cancelled', freight_value: 40000, nf_value: 60000, taxes_value: 7200, commission_value: 9000, distance_km: 900 })
+const activeDashboard = buildDashboardMetrics([activeFreight], 'seller', 'month', now, 20)
+const mixedDashboard = buildDashboardMetrics([activeFreight, cancelledFreight], 'seller', 'month', now, 20)
+for (const field of ['freight', 'commissions', 'drivers', 'taxes', 'net', 'insurance', 'count', 'ticket']) {
+  assert.equal(mixedDashboard.current[field], activeDashboard.current[field], `${field} não deve somar cancelados`)
+}
+assert.equal(mixedDashboard.monthlyRevenue, activeDashboard.monthlyRevenue)
+assert.equal(mixedDashboard.monthlyNet, activeDashboard.monthlyNet)
+assert.equal(mixedDashboard.series.reduce((sum, point) => sum + point.value, 0), activeDashboard.current.freight)
+assert.equal(mixedDashboard.activity.reduce((sum, point) => sum + point.count, 0), 1)
+assert.equal(mixedDashboard.recent.length, 2) // O histórico continua visível.
+const activePerformance = summarizePerformanceRoutes([activeFreight])
+const mixedPerformance = summarizePerformanceRoutes([activeFreight, cancelledFreight])
+for (const field of ['totalFretes', 'totalNf', 'totalFreightValue', 'totalDriverValue', 'totalTaxesValue', 'totalNetFreightValue', 'totalCommissionValue', 'totalKm', 'taxaEntrega']) {
+  assert.equal(mixedPerformance[field], activePerformance[field], `${field} não deve somar cancelados na Performance`)
+}
+assert.equal(mixedPerformance.cancelados, 1)
+assert.equal(mixedPerformance.cancelledFreightValue, 40000)
 console.log('PASS: dashboard owner isolation, shared financial formulas, preserved history, seven days, latest seven, monthly target and period comparisons')

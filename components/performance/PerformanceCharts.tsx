@@ -39,6 +39,7 @@ function makePoints(routes: Route[], bounds: { start: Date | null; end: Date | n
   }
   const pointByKey = new Map(points.map(point => [point.key, point]))
   for (const { route, date } of dated) {
+    if (route.status === 'cancelled') continue
     const point = pointByKey.get(dateKey(date, monthly))
     if (!point) continue
     const id = route.created_by_user_id ?? '__sem_responsavel__'
@@ -46,7 +47,6 @@ function makePoints(routes: Route[], bounds: { start: Date | null; end: Date | n
     point.count += 1
     seller.count += 1
     if (!activity) {
-      if (route.status === 'cancelled') continue
       const value = dashboardFreightValue(route)
       point.total += value
       seller.value += value
@@ -161,27 +161,28 @@ function PerformanceGoal({ revenue, netRevenue, amount, netAmount, loading, erro
 }
 
 export function PerformanceCharts({ rows, activityRows, allRows, sellers, selectedSeller, userId, role, bounds, period, showRevenue, showGoal }: { rows: Route[]; activityRows: Route[]; allRows: Route[]; sellers: Seller[]; selectedSeller: string; userId: string | null; role: string | null; bounds: { start: Date | null; end: Date | null }; period: string; showRevenue: boolean; showGoal: boolean }) {
+  const revenueRows = useMemo(() => rows.filter(route => route.status !== 'cancelled'), [rows])
   const now = new Date()
   const month = period === 'mesPassado' ? new Date(now.getFullYear(), now.getMonth() - 1, 1) : period === 'custom' && bounds.start && bounds.end && bounds.start.getMonth() === bounds.end.getMonth() && bounds.start.getFullYear() === bounds.end.getFullYear() ? bounds.start : now
   const monthly = period === 'tudo' || (bounds.start !== null && bounds.end !== null && bounds.end.getTime() - bounds.start.getTime() > 60 * 86400000)
   const currentMonth = period === 'mesAtual' && bounds.end !== null
   const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999)
-  const latestBooked = rows.reduce((max, route) => Math.max(max, getRouteOperationalDate(route)?.getTime() ?? 0), now.getTime())
+  const latestBooked = revenueRows.reduce((max, route) => Math.max(max, getRouteOperationalDate(route)?.getTime() ?? 0), now.getTime())
   const revenueBounds = currentMonth ? { ...bounds, end: new Date(Math.min(bounds.end!.getTime(), Math.max(endOfToday.getTime(), latestBooked))) } : bounds
   const activityBounds = currentMonth ? { ...bounds, end: new Date(Math.min(bounds.end!.getTime(), endOfToday.getTime())) } : bounds
   const activity = useMemo(() => makePoints(activityRows, activityBounds, monthly, true), [activityRows, activityBounds.start, activityBounds.end, monthly])
   const series = useMemo(() => {
-    const ids = selectedSeller === 'all' ? Array.from(new Set([...rows.map(route => route.created_by_user_id ?? '__sem_responsavel__'), ...activity.flatMap(point => Object.keys(point.bySeller))])) : [selectedSeller]
+    const ids = selectedSeller === 'all' ? Array.from(new Set([...revenueRows.map(route => route.created_by_user_id ?? '__sem_responsavel__'), ...activity.flatMap(point => Object.keys(point.bySeller))])) : [selectedSeller]
     const orderedIds = Array.from(new Set(['__sem_responsavel__', ...sellers.map(seller => seller.id), ...ids])).sort((a, b) => (sellers.find(s => s.id === a)?.name ?? a).localeCompare(sellers.find(s => s.id === b)?.name ?? b))
     return ids.sort((a, b) => orderedIds.indexOf(a) - orderedIds.indexOf(b)).map(id => {
       const index = orderedIds.indexOf(id)
       return { id, name: id === '__sem_responsavel__' ? 'Sem responsável' : sellers.find(s => s.id === id)?.name || sellers.find(s => s.id === id)?.email || 'Vendedor', color: colors[index] ?? `hsl(${(index * 137.508) % 360} 70% 50%)` }
     })
-  }, [rows, activity, sellers, selectedSeller])
+  }, [revenueRows, activity, sellers, selectedSeller])
   const fallbackSeries = [{ id: selectedSeller, name: 'Vendedor', color: colors[0] }]
-  const revenueSeries = series.filter(seller => rows.some(route => (route.created_by_user_id ?? '__sem_responsavel__') === seller.id))
+  const revenueSeries = series.filter(seller => revenueRows.some(route => (route.created_by_user_id ?? '__sem_responsavel__') === seller.id))
   const activitySeries = series.filter(seller => activity.some(point => (point.bySeller[seller.id]?.count ?? 0) > 0))
-  const revenue = useMemo(() => makePoints(rows, revenueBounds, monthly, false), [rows, revenueBounds.start, revenueBounds.end, monthly])
+  const revenue = useMemo(() => makePoints(revenueRows, revenueBounds, monthly, false), [revenueRows, revenueBounds.start, revenueBounds.end, monthly])
   const goals = usePerformanceGoals({ rows: allRows.filter(route => route.status !== 'cancelled'), sellers, selectedSeller, userId, role, month })
   return <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(280px,1fr)]"><div className="grid gap-4"><RevenueChart points={revenue} series={revenueSeries.length ? revenueSeries : fallbackSeries} monthly={monthly} showValues={showRevenue} />{!goals.loading && !goals.error && <MonthlyGoalTrend routes={goals.monthRows} month={month} revenueGoal={goals.amount} netGoal={goals.netAmount} showValues={showGoal} />}</div><div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-1"><FreightActivity points={activity} series={activitySeries.length ? activitySeries : fallbackSeries} monthly={monthly} /><PerformanceGoal {...goals} selectedSeller={selectedSeller} month={month} showValues={showGoal} /></div></div>
 }

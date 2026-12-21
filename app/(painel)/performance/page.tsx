@@ -72,6 +72,7 @@ import CommissionPaidStatus from '@/components/transporteja/CommissionPaidStatus
 import { createFreightDocumentService, type FreightDocument } from '@/lib/services/freight-documents'
 import FreightDocumentGallery from '@/components/transporteja/FreightDocumentGallery'
 import { PerformanceCharts } from '@/components/performance/PerformanceCharts'
+import { summarizePerformanceRoutes } from '@/lib/utils/performance-summary'
 
 /** Colunas da "Lista de fretes" (a coluna Detalhes fica fora do organizador). */
 const PERF_LIST_COLUMNS: ColumnDef[] = [
@@ -825,6 +826,7 @@ export default function PerformancePage() {
   // O gráfico de cadastros usa created_at dentro do período, enquanto os demais
   // indicadores usam a data operacional da coleta (ou da entrega).
   const activityRows = useMemo(() => rows.filter((route) => {
+    if (route.status === 'cancelled') return false
     const owner = route.created_by_user_id ?? '__sem_responsavel__'
     return (selectedComercial === 'all' || owner === selectedComercial)
       && (clientPaymentStatusFilter === 'all' || paymentStatusFilterValue(route.payment_status) === clientPaymentStatusFilter)
@@ -844,7 +846,7 @@ export default function PerformancePage() {
 
       const existing = map.get(ownerId)
       if (existing) {
-        existing.totalFretes += 1
+        if (r.status !== 'cancelled') existing.totalFretes += 1
         if (r.status === 'delivered') existing.entregues += 1
         if (r.status === 'cancelled') existing.cancelados += 1
         if (r.status === 'pending' || r.status === 'inTransit' || r.status === 'pickedUp') existing.emAndamento += 1
@@ -856,7 +858,7 @@ export default function PerformancePage() {
           existing.totalNetFreightValue += getRouteNetFreightValue(r)
           existing.totalCommissionValue += r.commission_value ?? 0
         }
-        existing.totalKm += r.distance_km ?? 0
+        if (r.status !== 'cancelled') existing.totalKm += r.distance_km ?? 0
         return
       }
 
@@ -864,7 +866,7 @@ export default function PerformancePage() {
         userId: ownerId,
         userName: name,
         userEmail: email,
-        totalFretes: 1,
+        totalFretes: r.status === 'cancelled' ? 0 : 1,
         entregues: r.status === 'delivered' ? 1 : 0,
         cancelados: r.status === 'cancelled' ? 1 : 0,
         emAndamento: r.status === 'pending' || r.status === 'inTransit' || r.status === 'pickedUp' ? 1 : 0,
@@ -874,32 +876,14 @@ export default function PerformancePage() {
         totalTaxesValue: r.status === 'cancelled' ? 0 : r.taxes_value ?? 0,
         totalNetFreightValue: r.status === 'cancelled' ? 0 : getRouteNetFreightValue(r),
         totalCommissionValue: r.status === 'cancelled' ? 0 : r.commission_value ?? 0,
-        totalKm: r.distance_km ?? 0,
+        totalKm: r.status === 'cancelled' ? 0 : r.distance_km ?? 0,
       })
     })
 
     return Array.from(map.values()).sort((a, b) => b.totalFretes - a.totalFretes)
   }, [filteredRows, comerciais])
 
-  const totals = useMemo(() => {
-    const totalFretes = filteredRows.length
-    const entregues = filteredRows.filter((r) => r.status === 'delivered').length
-    const cancelados = filteredRows.filter((r) => r.status === 'cancelled').length
-    const cancelledFreightValue = filteredRows
-      .filter((r) => r.status === 'cancelled')
-      .reduce((sum, r) => sum + (r.freight_value ?? r.nf_value ?? 0), 0)
-    const emAndamento = filteredRows.filter((r) => r.status === 'pending' || r.status === 'inTransit' || r.status === 'pickedUp').length
-    const financialRows = filteredRows.filter((r) => r.status !== 'cancelled')
-    const totalNf = financialRows.reduce((sum, r) => sum + (r.nf_value ?? 0), 0)
-    const totalFreightValue = financialRows.reduce((sum, r) => sum + (r.freight_value ?? r.nf_value ?? 0), 0)
-    const totalDriverValue = financialRows.reduce((sum, r) => sum + getRouteDriverTotalValue(r), 0)
-    const totalTaxesValue = financialRows.reduce((sum, r) => sum + (r.taxes_value ?? 0), 0)
-    const totalNetFreightValue = financialRows.reduce((sum, r) => sum + getRouteNetFreightValue(r), 0)
-    const totalCommissionValue = financialRows.reduce((sum, r) => sum + (r.commission_value ?? 0), 0)
-    const totalKm = filteredRows.reduce((sum, r) => sum + (r.distance_km ?? 0), 0)
-    const taxaEntrega = totalFretes > 0 ? (entregues / totalFretes) * 100 : 0
-    return { totalFretes, entregues, cancelados, cancelledFreightValue, emAndamento, totalNf, totalFreightValue, totalDriverValue, totalTaxesValue, totalNetFreightValue, totalCommissionValue, totalKm, taxaEntrega }
-  }, [filteredRows])
+  const totals = useMemo(() => summarizePerformanceRoutes(filteredRows), [filteredRows])
 
   const selectedComercialLabel = useMemo(() => {
     if (selectedComercial === 'all') return 'Time inteiro'

@@ -55,7 +55,8 @@ const getRouteActivityDate = (route: Route) => {
 }
 
 export function summarizeDashboardRoutes(routes: Route[], rate?: number | null) {
-  const total = routes.reduce((sum, route) => ({
+  const financialRoutes = routes.filter(route => route.status !== 'cancelled')
+  const total = financialRoutes.reduce((sum, route) => ({
     freight: sum.freight + dashboardFreightValue(route),
     commissions: sum.commissions + finite(getRouteCommissionValue(route, rate)),
     drivers: sum.drivers + finite(getRouteDriverTotalValue(route)),
@@ -63,7 +64,7 @@ export function summarizeDashboardRoutes(routes: Route[], rate?: number | null) 
     net: sum.net + finite(getRouteNetFreightValue(route)),
     insurance: sum.insurance + finite(getRouteSeguroValue(route)),
   }), { freight: 0, commissions: 0, drivers: 0, taxes: 0, net: 0, insurance: 0 })
-  return { ...total, count: routes.length, ticket: routes.length ? total.freight / routes.length : 0 }
+  return { ...total, count: financialRoutes.length, ticket: financialRoutes.length ? total.freight / financialRoutes.length : 0 }
 }
 
 export function dashboardVariation(current: number, previous: number): number | null {
@@ -96,7 +97,8 @@ export function buildDashboardMetrics(routes: Route[], userId: string | null, pe
   // A atividade acompanha o filtro do Dashboard, mas mede cadastros: created_at,
   // com fallback para a data operacional em registros antigos.
   const activityMonthly = period === 'all' || (period === 'custom' && range.start !== null && range.end !== null && range.end.getTime() - range.start.getTime() >= 60 * 86400000)
-  const activityDates = owned.map(getRouteActivityDate).filter((date): date is Date => date !== null)
+  const activeOwned = owned.filter(route => route.status !== 'cancelled')
+  const activityDates = activeOwned.map(getRouteActivityDate).filter((date): date is Date => date !== null)
   const earliestActivity = activityDates.length ? new Date(Math.min(...activityDates.map(date => date.getTime()))) : startOfDay(now)
   const latestActivity = activityDates.length ? new Date(Math.max(...activityDates.map(date => date.getTime()))) : endOfDay(now)
   const activityStart = range.start ?? startOfDay(earliestActivity)
@@ -111,14 +113,15 @@ export function buildDashboardMetrics(routes: Route[], userId: string | null, pe
     else activityCursor.setDate(activityCursor.getDate() + 1)
   }
   const activityMap = new Map(activity.map(point => [point.key, point]))
-  for (const route of owned) {
+  for (const route of activeOwned) {
     const date = getRouteActivityDate(route)
     const point = date && activityMap.get(activityMonthly ? dashboardMonthKey(date) : dayKey(date))
     if (point) { point.count++; point.value += dashboardFreightValue(route) }
   }
 
   const monthly = period === 'all' || (period === 'custom' && range.start !== null && range.end !== null && range.end.getTime() - range.start.getTime() >= 60 * 86400000)
-  const dates = current.map(getRouteOperationalDate).filter((date): date is Date => date !== null)
+  const activeCurrent = current.filter(route => route.status !== 'cancelled')
+  const dates = activeCurrent.map(getRouteOperationalDate).filter((date): date is Date => date !== null)
   const first = range.start ?? (dates.length ? new Date(Math.min(...dates.map(date => date.getTime()))) : startOfDay(now))
   // Evita desenhar dias futuros vazios como queda de faturamento. Fretes futuros
   // já agendados continuam no total e no gráfico, como no filtro da Performance.
@@ -134,7 +137,7 @@ export function buildDashboardMetrics(routes: Route[], userId: string | null, pe
     else cursor.setDate(cursor.getDate() + 1)
   }
   const seriesMap = new Map(series.map(point => [point.key, point]))
-  for (const route of current) {
+  for (const route of activeCurrent) {
     const date = getRouteOperationalDate(route)
     const point = date && seriesMap.get(monthly ? dashboardMonthKey(date) : dayKey(date))
     if (point) { point.value += dashboardFreightValue(route); point.count++ }
